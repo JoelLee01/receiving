@@ -132,7 +132,13 @@ const PendingReturnRow = memo(({
       <td className="px-4 py-2 border text-center">{item.quantity}</td>
       <td className="px-4 py-2 border">{item.returnTrackingNumber}</td>
       <td className="px-4 py-2 border">{item.returnReason}</td>
-      <td className="px-4 py-2 border">{item.barcode}</td>
+      <td className="px-4 py-2 border">
+        <div className="overflow-hidden whitespace-nowrap" style={{
+          fontSize: '0.8rem'
+        }}>
+          {item.barcode}
+        </div>
+      </td>
     </tr>
   );
 }, (prevProps, nextProps) => {
@@ -144,6 +150,17 @@ const PendingReturnRow = memo(({
     prevProps.item === nextProps.item
   );
 });
+
+// 옵션명 정제 함수
+function cleanOptionName(optionName: string) {
+  if (!optionName) return '';
+  return optionName
+    .replace(/색상선택:|색상:|사이즈:ONE SIZE|사이즈선택:/g, '')
+    .split('/')
+    .map(part => part.trim())
+    .filter(part => part)
+    .join(' / ');
+}
 
 export default function Home() {
   const [returnState, setReturnState] = useState<ReturnState>({
@@ -171,6 +188,9 @@ export default function Home() {
     
     // 정확히 일치하면 1 반환
     if (s1 === s2) return 1;
+    
+    // 하나가 다른 하나를 포함하면 0.9 반환
+    if (s1.includes(s2) || s2.includes(s1)) return 0.9;
     
     const words1 = s1.split(/\s+/);
     const words2 = s2.split(/\s+/);
@@ -207,70 +227,97 @@ export default function Home() {
 
     try {
       const returns = await parseReturnExcel(file);
-      const updatedReturns = returns.map(item => {
-        // 자체상품코드로 매칭 시도
-        const productByZigzagCode = returnState.products.find(p => 
-          p.zigzagProductCode && item.zigzagProductCode && 
-          p.zigzagProductCode.trim() === item.zigzagProductCode.trim()
-        );
+      
+      // 전체 반품 목록 (입고전 + 입고완료)
+      const allReturns = [
+        ...returnState.pendingReturns,
+        ...returnState.completedReturns
+      ];
 
-        // 스마트스토어 상품의 경우 사입상품명으로 매칭 시도
-        const productsByPurchaseName = !productByZigzagCode ? 
-          returnState.products.filter(p => 
-            p.purchaseName === item.productName
-          ) : null;
-
-        // 매칭된 상품들 중에서 옵션명 유사도가 가장 높은 것 선택
-        const matchedProduct = productsByPurchaseName?.length ? 
-          productsByPurchaseName.reduce((best, current) => {
-            const currentSimilarity = calculateSimilarity(current.optionName || '', item.optionName || '');
-            const bestSimilarity = calculateSimilarity(best.optionName || '', item.optionName || '');
-            return currentSimilarity > bestSimilarity ? current : best;
-          }, productsByPurchaseName[0]) : null;
-
-        const finalMatchedProduct = productByZigzagCode || matchedProduct;
-        
-        // 지그재그 상품인 경우 자체상품코드 표시
-        if (item.zigzagProductCode) {
-          return {
-            ...item,
-            productName: item.zigzagProductCode,
-            barcode: finalMatchedProduct?.barcode || '',
-            optionName: finalMatchedProduct?.optionName || item.optionName
-          };
-        }
-        
-        // 스마트스토어 상품이고 매칭된 경우
-        if (finalMatchedProduct) {
-          return {
-            ...item,
-            productName: finalMatchedProduct.purchaseName,
-            barcode: finalMatchedProduct.barcode || '',
-            optionName: finalMatchedProduct.optionName || item.optionName
-          };
-        }
-
-        // 매칭되지 않은 경우
-        return {
-          ...item,
-          barcode: '',
-          optionName: item.optionName
-        };
+      // 중복 체크를 위한 Map
+      const existingReturnsMap = new Map();
+      allReturns.forEach(item => {
+        const key = [
+          item.customerName?.trim() || '',
+          item.orderNumber?.trim() || '',
+          item.productName?.trim() || '',
+          cleanOptionName(item.optionName || '')
+        ].join('|');
+        existingReturnsMap.set(key, true);
       });
 
+      // 새로운 데이터 처리 - 중복 항목 제외
+      const uniqueReturns = returns.filter(item => {
+        const key = [
+          item.customerName?.trim() || '',
+          item.orderNumber?.trim() || '',
+          item.productName?.trim() || '',
+          cleanOptionName(item.optionName || '')
+        ].join('|');
+        return !existingReturnsMap.has(key);
+      });
+
+      // 상품 정보 매칭 및 정제
+      const processedReturns = uniqueReturns.map(item => {
+        // 기본 정보 정제
+        const processedItem = {
+          ...item,
+          customerName: item.customerName?.trim() || '',
+          productName: item.productName?.trim() || '',
+          optionName: cleanOptionName(item.optionName || ''),
+          returnTrackingNumber: item.returnTrackingNumber || '-',
+          barcode: ''
+        };
+
+        // 지그재그 상품 처리
+        if (item.zigzagProductCode && item.zigzagProductCode !== '-') {
+          // 상품코드가 일치하는 상품 찾기
+          const matchedProduct = returnState.products.find(p => 
+            p.zigzagProductCode?.trim() === item.zigzagProductCode.trim()
+          );
+          
+          if (matchedProduct) {
+            processedItem.barcode = matchedProduct.barcode || '';
+          }
+        } else {
+          // 스마트스토어 상품 처리
+          // 상품명과 옵션명이 모두 일치하는 상품 찾기
+          const matchedProduct = returnState.products.find(p => {
+            const nameMatch = calculateSimilarity(p.purchaseName, item.productName) > 0.5;
+            const optionMatch = calculateSimilarity(
+              cleanOptionName(p.optionName || ''),
+              cleanOptionName(item.optionName || '')
+            ) > 0.5;
+            return nameMatch && optionMatch;
+          });
+
+          if (matchedProduct) {
+            processedItem.productName = matchedProduct.purchaseName;
+            processedItem.barcode = matchedProduct.barcode || '';
+          }
+        }
+
+        return processedItem;
+      });
+
+      // 새로운 반품 목록 업데이트
       const newState = {
         ...returnState,
-        pendingReturns: [...returnState.pendingReturns, ...updatedReturns]
+        pendingReturns: [...returnState.pendingReturns, ...processedReturns]
       };
 
+      // 서버에 데이터 업데이트
       await updateData('UPDATE_RETURNS', {
         pendingReturns: newState.pendingReturns,
-        completedReturns: newState.completedReturns
+        completedReturns: returnState.completedReturns
       });
 
       setReturnState(newState);
+      event.target.value = '';
+
     } catch (error) {
       console.error('Failed to process return file:', error);
+      alert('반품 파일 처리 중 오류가 발생했습니다.');
     }
   }
 
@@ -351,10 +398,13 @@ export default function Home() {
   const handleReturnToPending = useCallback(async (item: ReturnItem, date: string) => {
     // completedReturns에서 해당 항목 제거
     const updatedCompletedReturns = returnState.completedReturns.filter(
-      item => !(item.customerName === item.customerName && 
-               item.orderNumber === item.orderNumber && 
-               item.productName === item.productName &&
-               new Date(item.completedAt!).toLocaleDateString() === date)
+      completedItem => !(
+        completedItem.customerName === item.customerName && 
+        completedItem.orderNumber === item.orderNumber && 
+        completedItem.productName === item.productName &&
+        completedItem.optionName === item.optionName &&
+        new Date(completedItem.completedAt!).toLocaleDateString() === date
+      )
     );
 
     // 상태를 PENDING으로 변경하고 completedAt 제거
@@ -364,9 +414,36 @@ export default function Home() {
       status: 'PENDING' as const
     };
 
+    // 중복 체크를 위한 Map 생성
+    const existingReturnsMap = new Map();
+    
+    // 현재 pendingReturns의 모든 항목을 Map에 추가
+    returnState.pendingReturns.forEach(item => {
+      const key = [
+        item.customerName?.trim() || '',
+        item.orderNumber?.trim() || '',
+        item.productName?.trim() || '',
+        cleanOptionName(item.optionName || '')
+      ].join('|');
+      existingReturnsMap.set(key, true);
+    });
+
+    // 새로운 항목의 키 생성
+    const newItemKey = [
+      newPendingItem.customerName?.trim() || '',
+      newPendingItem.orderNumber?.trim() || '',
+      newPendingItem.productName?.trim() || '',
+      cleanOptionName(newPendingItem.optionName || '')
+    ].join('|');
+
+    // 중복이 아닌 경우에만 pendingReturns에 추가
+    const newPendingReturns = existingReturnsMap.has(newItemKey)
+      ? [...returnState.pendingReturns]
+      : [...returnState.pendingReturns, newPendingItem];
+
     const newState = {
       ...returnState,
-      pendingReturns: [...returnState.pendingReturns, newPendingItem],
+      pendingReturns: newPendingReturns,
       completedReturns: updatedCompletedReturns
     };
 
@@ -429,13 +506,87 @@ export default function Home() {
   }
 
   async function handleCompletePendingReturns() {
-    const selectedReturns = returnState.pendingReturns.filter((_, index) => selectedItems.includes(index));
+    const selectedReturns = returnState.pendingReturns
+      .filter((_, index) => selectedItems.includes(index))
+      .map(item => {
+        // 상품 정보 재확인 및 업데이트
+        if (item.zigzagProductCode) {
+          const productByZigzagCode = returnState.products.find(p => 
+            p.zigzagProductCode && 
+            p.zigzagProductCode.trim() === item.zigzagProductCode.trim()
+          );
+
+          if (productByZigzagCode) {
+            return {
+              ...item,
+              productName: productByZigzagCode.purchaseName,
+              optionName: cleanOptionName(productByZigzagCode.optionName || item.optionName || ''),
+              barcode: productByZigzagCode.barcode || ''
+            };
+          }
+        } else {
+          // 스마트스토어 상품 재확인
+          const productsByName = returnState.products.filter(p => 
+            calculateSimilarity(p.purchaseName, item.productName) > 0.7
+          );
+
+          const matchedProduct = productsByName.length > 0
+            ? productsByName.reduce((best, current) => {
+                const currentSimilarity = calculateSimilarity(
+                  cleanOptionName(current.optionName || ''),
+                  cleanOptionName(item.optionName || '')
+                );
+                const bestSimilarity = calculateSimilarity(
+                  cleanOptionName(best.optionName || ''),
+                  cleanOptionName(item.optionName || '')
+                );
+                return currentSimilarity > bestSimilarity ? current : best;
+              }, productsByName[0])
+            : null;
+
+          if (matchedProduct) {
+            return {
+              ...item,
+              productName: matchedProduct.purchaseName,
+              optionName: cleanOptionName(matchedProduct.optionName || item.optionName || ''),
+              barcode: matchedProduct.barcode || ''
+            };
+          }
+        }
+        return item;
+      });
+
+    // 중복 체크를 위한 Map 생성
+    const existingCompletedMap = new Map();
+    
+    // 현재 completedReturns의 모든 항목을 Map에 추가
+    returnState.completedReturns.forEach(item => {
+      const key = [
+        item.customerName?.trim() || '',
+        item.orderNumber?.trim() || '',
+        item.productName?.trim() || '',
+        cleanOptionName(item.optionName || '')
+      ].join('|');
+      existingCompletedMap.set(key, true);
+    });
+
+    // 중복이 아닌 항목만 필터링
+    const uniqueSelectedReturns = selectedReturns.filter(item => {
+      const key = [
+        item.customerName?.trim() || '',
+        item.orderNumber?.trim() || '',
+        item.productName?.trim() || '',
+        cleanOptionName(item.optionName || '')
+      ].join('|');
+      return !existingCompletedMap.has(key);
+    });
+
     const remainingReturns = returnState.pendingReturns.filter((_, index) => !selectedItems.includes(index));
     
     const newState = {
       ...returnState,
       pendingReturns: remainingReturns,
-      completedReturns: [...returnState.completedReturns, ...selectedReturns.map(item => ({
+      completedReturns: [...returnState.completedReturns, ...uniqueSelectedReturns.map(item => ({
         ...item,
         completedAt: new Date(),
         status: 'COMPLETED' as const
@@ -454,10 +605,13 @@ export default function Home() {
   async function handleReturnToPendingCallback(item: ReturnItem, date: string) {
     // completedReturns에서 해당 항목 제거
     const updatedCompletedReturns = returnState.completedReturns.filter(
-      item => !(item.customerName === item.customerName && 
-               item.orderNumber === item.orderNumber && 
-               item.productName === item.productName &&
-               new Date(item.completedAt!).toLocaleDateString() === date)
+      completedItem => !(
+        completedItem.customerName === item.customerName && 
+        completedItem.orderNumber === item.orderNumber && 
+        completedItem.productName === item.productName &&
+        completedItem.optionName === item.optionName &&
+        new Date(completedItem.completedAt!).toLocaleDateString() === date
+      )
     );
 
     // 상태를 PENDING으로 변경하고 completedAt 제거
@@ -467,9 +621,36 @@ export default function Home() {
       status: 'PENDING' as const
     };
 
+    // 중복 체크를 위한 Map 생성
+    const existingReturnsMap = new Map();
+    
+    // 현재 pendingReturns의 모든 항목을 Map에 추가
+    returnState.pendingReturns.forEach(item => {
+      const key = [
+        item.customerName?.trim() || '',
+        item.orderNumber?.trim() || '',
+        item.productName?.trim() || '',
+        cleanOptionName(item.optionName || '')
+      ].join('|');
+      existingReturnsMap.set(key, true);
+    });
+
+    // 새로운 항목의 키 생성
+    const newItemKey = [
+      newPendingItem.customerName?.trim() || '',
+      newPendingItem.orderNumber?.trim() || '',
+      newPendingItem.productName?.trim() || '',
+      cleanOptionName(newPendingItem.optionName || '')
+    ].join('|');
+
+    // 중복이 아닌 경우에만 pendingReturns에 추가
+    const newPendingReturns = existingReturnsMap.has(newItemKey)
+      ? [...returnState.pendingReturns]
+      : [...returnState.pendingReturns, newPendingItem];
+
     const newState = {
       ...returnState,
-      pendingReturns: [...returnState.pendingReturns, newPendingItem],
+      pendingReturns: newPendingReturns,
       completedReturns: updatedCompletedReturns
     };
 
@@ -482,68 +663,76 @@ export default function Home() {
   }
 
   async function handleRefreshPendingReturns() {
-    const updatedReturns = returnState.pendingReturns.map(item => {
-      // 자체상품코드로 매칭 시도
-      const productByZigzagCode = returnState.products.find(p => 
-        p.zigzagProductCode && item.zigzagProductCode && 
-        p.zigzagProductCode.trim() === item.zigzagProductCode.trim()
-      );
+    try {
+      // 입고완료 목록의 항목들을 Map에 추가
+      const completedReturnsMap = new Map();
+      returnState.completedReturns.forEach(item => {
+        const key = [
+          item.customerName?.trim() || '',
+          item.orderNumber?.trim() || '',
+          item.productName?.trim() || '',
+          cleanOptionName(item.optionName || '')
+        ].join('|');
+        completedReturnsMap.set(key, true);
+      });
 
-      // 스마트스토어 상품의 경우 사입상품명으로 매칭 시도
-      const productsByPurchaseName = !productByZigzagCode ? 
-        returnState.products.filter(p => 
-          p.purchaseName === item.productName
-        ) : null;
-
-      // 매칭된 상품들 중에서 옵션명 유사도가 가장 높은 것 선택
-      const matchedProduct = productsByPurchaseName?.length ? 
-        productsByPurchaseName.reduce((best, current) => {
-          const currentSimilarity = calculateSimilarity(current.optionName || '', item.optionName || '');
-          const bestSimilarity = calculateSimilarity(best.optionName || '', item.optionName || '');
-          return currentSimilarity > bestSimilarity ? current : best;
-        }, productsByPurchaseName[0]) : null;
-
-      const finalMatchedProduct = productByZigzagCode || matchedProduct;
+      // 입고전 목록에서 입고완료 목록에 있는 항목 제외하고 중복도 제거
+      const uniqueReturns = new Map();
       
-      // 지그재그 상품인 경우 자체상품코드 표시
-      if (item.zigzagProductCode) {
-        return {
-          ...item,
-          productName: item.zigzagProductCode,
-          barcode: finalMatchedProduct?.barcode || '',
-          optionName: finalMatchedProduct?.optionName || item.optionName
-        };
-      }
-      
-      // 스마트스토어 상품이고 매칭된 경우
-      if (finalMatchedProduct) {
-        return {
-          ...item,
-          productName: finalMatchedProduct.purchaseName,
-          barcode: finalMatchedProduct.barcode || '',
-          optionName: finalMatchedProduct.optionName || item.optionName
-        };
-      }
+      returnState.pendingReturns.forEach(item => {
+        const key = [
+          item.customerName?.trim() || '',
+          item.orderNumber?.trim() || '',
+          item.productName?.trim() || '',
+          cleanOptionName(item.optionName || '')
+        ].join('|');
 
-      // 매칭되지 않은 경우
-      return {
-        ...item,
-        barcode: '',
-        optionName: item.optionName
-      };
-    });
+        // 입고완료 목록에 없는 항목만 추가
+        if (!completedReturnsMap.has(key)) {
+          // 지그재그 상품 코드가 있는 경우 상품 정보 업데이트
+          if (item.zigzagProductCode && item.zigzagProductCode !== '-') {
+            const matchedProduct = returnState.products.find(p => 
+              p.zigzagProductCode && 
+              p.zigzagProductCode.trim() === item.zigzagProductCode.trim()
+            );
 
-    const newState = {
-      ...returnState,
-      pendingReturns: updatedReturns
-    };
+            if (matchedProduct) {
+              uniqueReturns.set(key, {
+                ...item,
+                productName: matchedProduct.purchaseName,
+                barcode: matchedProduct.barcode || ''
+              });
+            } else {
+              uniqueReturns.set(key, {
+                ...item,
+                productName: item.zigzagProductCode
+              });
+            }
+          } else if (!uniqueReturns.has(key)) {
+            uniqueReturns.set(key, item);
+          }
+        }
+      });
 
-    await updateData('UPDATE_RETURNS', {
-      pendingReturns: updatedReturns,
-      completedReturns: returnState.completedReturns
-    });
+      // 중복이 제거된 배열로 변환
+      const deduplicatedReturns = Array.from(uniqueReturns.values());
 
-    setReturnState(newState);
+      // 서버에 업데이트된 데이터 전송
+      await updateData('UPDATE_RETURNS', {
+        pendingReturns: deduplicatedReturns,
+        completedReturns: returnState.completedReturns
+      });
+
+      // 로컬 상태 업데이트
+      setReturnState(prev => ({
+        ...prev,
+        pendingReturns: deduplicatedReturns
+      }));
+
+    } catch (error) {
+      console.error('Failed to refresh pending returns:', error);
+      alert('새로고침 중 오류가 발생했습니다.');
+    }
   }
 
   // 날짜 이동 함수
