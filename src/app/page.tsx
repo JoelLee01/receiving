@@ -271,29 +271,49 @@ export default function Home() {
 
         // 지그재그 상품 처리
         if (item.zigzagProductCode && item.zigzagProductCode !== '-') {
-          // 상품코드가 일치하는 상품 찾기
-          const matchedProduct = returnState.products.find(p => 
-            p.zigzagProductCode?.trim() === item.zigzagProductCode.trim()
-          );
+          // 자체상품코드를 상품명으로 표시
+          processedItem.productName = item.zigzagProductCode;
           
-          if (matchedProduct) {
-            processedItem.barcode = matchedProduct.barcode || '';
+          // 자체상품코드와 옵션명으로 매칭하여 바코드 찾기
+          const matchedProducts = returnState.products
+            .filter(p => p.zigzagProductCode?.trim() === item.zigzagProductCode.trim())
+            .map(p => ({
+              product: p,
+              optionSimilarity: calculateSimilarity(
+                cleanOptionName(p.optionName || ''),
+                cleanOptionName(item.optionName || '')
+              )
+            }))
+            .sort((a, b) => b.optionSimilarity - a.optionSimilarity);
+
+          if (matchedProducts.length > 0 && matchedProducts[0].optionSimilarity > 0.5) {
+            processedItem.barcode = matchedProducts[0].product.barcode || '';
           }
         } else {
           // 스마트스토어 상품 처리
-          // 상품명과 옵션명이 모두 일치하는 상품 찾기
-          const matchedProduct = returnState.products.find(p => {
-            const nameMatch = calculateSimilarity(p.purchaseName, item.productName) > 0.5;
-            const optionMatch = calculateSimilarity(
-              cleanOptionName(p.optionName || ''),
-              cleanOptionName(item.optionName || '')
-            ) > 0.5;
-            return nameMatch && optionMatch;
-          });
+          // 상품명과 옵션명을 동시에 고려하여 매칭
+          const matchedProducts = returnState.products
+            .map(p => ({
+              product: p,
+              nameSimilarity: calculateSimilarity(p.productName, item.productName),
+              optionSimilarity: calculateSimilarity(
+                cleanOptionName(p.optionName || ''),
+                cleanOptionName(item.optionName || '')
+              ),
+              totalSimilarity: 0 // 초기화
+            }))
+            .map(match => ({
+              ...match,
+              // 상품명과 옵션명의 유사도 합산 (가중치 적용 가능)
+              totalSimilarity: match.nameSimilarity * 0.6 + match.optionSimilarity * 0.4
+            }))
+            .filter(match => match.nameSimilarity > 0.5 && match.optionSimilarity > 0.5)
+            .sort((a, b) => b.totalSimilarity - a.totalSimilarity);
 
-          if (matchedProduct) {
-            processedItem.productName = matchedProduct.purchaseName;
-            processedItem.barcode = matchedProduct.barcode || '';
+          if (matchedProducts.length > 0) {
+            const bestMatch = matchedProducts[0];
+            processedItem.productName = bestMatch.product.purchaseName;
+            processedItem.barcode = bestMatch.product.barcode || '';
           }
         }
 
