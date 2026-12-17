@@ -1,0 +1,757 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, DragEvent } from "react";
+import { exportDateStamp, exportDownloadUrl, responseMessage, todayLabel } from "../lib/api";
+import OrderDeskWorkbench from "./OrderDeskWorkbench";
+import type { DeskLiveStats } from "./OrderDeskWorkbench";
+
+type PdfDocument = {
+  id: string;
+  filename: string;
+  page_count: number;
+  size_bytes: number;
+};
+
+type OcrStatusResponse = {
+  summary: {
+    total: number;
+    success: number;
+    failed: number;
+    pending: number;
+    running: number;
+  };
+  documents?: Array<{
+    document_id: string;
+    filename: string;
+    status: string;
+    supplier_display_name?: string;
+    item_count?: number | null;
+  }>;
+};
+
+type PipelineSummary = {
+  ocr_box_total?: number;
+  product_candidate_rows?: number;
+  ocr_product_rows?: number;
+  auto_confirmable_ocr?: number;
+  usable_ocr?: number;
+  pending_ocr_not_ready?: number;
+  order_rows?: number;
+  auto_matched_order_rows?: number;
+  match_review_required?: number;
+  unmatched_order_rows?: number;
+  receivable_lines?: number;
+  received_qty_total?: number;
+  missing_qty_total?: number;
+  exchange_count?: number;
+  receiving_review_required?: number;
+  operator_action_required?: number;
+  csv_skipped_matched?: number;
+  exception_count?: number;
+  janggi_product_rows?: number;
+  janggi_usable_rows?: number;
+  janggi_linked_to_order?: number;
+  janggi_link_review_required?: number;
+  janggi_unlinked?: number;
+  janggi_order_link_rate?: number | null;
+  janggi_extract_rate?: number | null;
+  janggi_qty_extract_rate?: number | null;
+  janggi_qty_extracted?: number;
+  auto_receive_rate?: number | null;
+  exception_review_rate?: number | null;
+  exception_review_lines?: number;
+  order_rows_not_in_janggi?: number;
+};
+
+type CsvSkipped = {
+  supplier?: string;
+  product_name?: string;
+  option?: string;
+  process_status?: string;
+  reasons?: string[];
+};
+
+export type ExceptionItem = {
+  kind: "ocr" | "receiving" | "match";
+  document_id?: string;
+  filename?: string;
+  row_id?: string;
+  supplier?: string;
+  product_name?: string | null;
+  option?: string;
+  color?: string | null;
+  size?: string | null;
+  quantity?: number | null;
+  row_type?: string;
+  reasons?: string[];
+  process_status?: string;
+  review_required?: boolean;
+  status?: string;
+  order_product_name?: string | null;
+  candidate_order_rows?: Array<Record<string, unknown>>;
+};
+
+type DocumentStat = {
+  document_id?: string;
+  filename?: string;
+  ocr_box_count?: number | null;
+  product_candidate_count?: number;
+  usable_row_count?: number;
+};
+
+type PipelineResult = {
+  pipeline_id: string;
+  match_run_id: string;
+  receiving_run_id: string;
+  export_id?: string | null;
+  summary: PipelineSummary;
+  export?: { export_id: string } | null;
+  csv_skipped?: CsvSkipped[];
+  exceptions?: ExceptionItem[];
+  document_stats?: DocumentStat[];
+  receiving?: {
+    lines?: Array<{
+      supplier?: string;
+      include_in_receiving_csv?: boolean;
+      review_required?: boolean;
+      received_qty?: number | null;
+      process_status?: string;
+      source?: string;
+      product_name?: string | null;
+    }>;
+  };
+};
+
+type UploadResult = {
+  files: PdfDocument[];
+  errors: { filename: string; message: string }[];
+  duplicates?: { filename: string; message: string }[];
+};
+
+type OcrBatchResult = {
+  summary: { success: number; failed: number; skipped: number };
+};
+
+type Props = {
+  apiBase: string;
+  documents: PdfDocument[];
+  ocrStatus: OcrStatusResponse | null;
+  onRefreshOcr: () => Promise<void>;
+  onUploadPdfs: (files: File[]) => Promise<UploadResult | void>;
+  onRunOcr: () => Promise<OcrBatchResult | void>;
+  onRetryOcr: (documentId: string) => Promise<void>;
+  ocrBusy: boolean;
+  pipeline: PipelineResult | null;
+  onPipelineChange: (pipeline: PipelineResult | null) => void;
+  activeOrder: { order_id: string; filename: string; row_count: number } | null;
+  onActiveOrderChange: (order: { order_id: string; filename: string; row_count: number } | null) => void;
+  onOpenReview: (
+    target: { documentId: string; filename: string; rowId?: string },
+    queue?: Array<{ documentId: string; filename: string; rowId?: string }>,
+  ) => void;
+  onOpenTestReset?: () => void;
+  sessionInfo?: {
+    mode: string;
+    active: boolean;
+    learning?: { option_rules?: number; supplier_alias_entries?: number; product_field_entries?: number };
+    temp_counts?: Record<string, number>;
+  } | null;
+  sessionBootNotice?: string;
+};
+
+type DropKind = "pdf" | "order" | "mixed";
+
+function isPdfOrZip(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return name.endsWith(".pdf") || name.endsWith(".zip");
+}
+
+function isSupportedOrderExcel(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return name.endsWith(".xlsx") || name.endsWith(".xlsm");
+}
+
+function splitDroppedFiles(files: File[]) {
+  return {
+    pdfs: files.filter(isPdfOrZip),
+    orders: files.filter(isSupportedOrderExcel),
+    rejected: files.filter((file) => !isPdfOrZip(file) && !isSupportedOrderExcel(file)),
+  };
+}
+
+export default function ReceivingWorkbench({
+  apiBase,
+  documents,
+  ocrStatus,
+  onRefreshOcr,
+  onUploadPdfs,
+  onRunOcr,
+  onRetryOcr: _onRetryOcr,
+  ocrBusy,
+  pipeline,
+  onPipelineChange,
+  activeOrder,
+  onActiveOrderChange,
+  onOpenReview: _onOpenReview,
+  onOpenTestReset,
+  sessionInfo: _sessionInfo,
+  sessionBootNotice: _sessionBootNotice,
+}: Props) {
+  const pdfInput = useRef<HTMLInputElement>(null);
+  const orderInput = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [dragOver, setDragOver] = useState<DropKind | null>(null);
+  const [showDownloads, setShowDownloads] = useState(false);
+  const [today, setToday] = useState("");
+  const [deskLive, setDeskLive] = useState<DeskLiveStats | null>(null);
+  const [pdfProgress, setPdfProgress] = useState<{
+    phase: "idle" | "upload" | "ocr" | "done";
+    selected: number;
+    uploaded: number;
+    uploadFailed: number;
+    skippedDuplicate: number;
+    ocrSuccess?: number;
+    ocrFailed?: number;
+  }>({ phase: "idle", selected: 0, uploaded: 0, uploadFailed: 0, skippedDuplicate: 0 });
+
+  useEffect(() => {
+    setToday(todayLabel(new Date()));
+  }, []);
+
+  useEffect(() => {
+    void onRefreshOcr();
+  }, [documents.length]);
+
+  const summary = pipeline?.summary;
+  const exportId = pipeline?.export_id || pipeline?.export?.export_id || null;
+  const exceptions = useMemo(
+    () => (pipeline?.exceptions || []).filter((item) => item.review_required !== false),
+    [pipeline],
+  );
+  // Server already dedupes by row identity; show all open exception kinds (match/ocr/receiving).
+  const ocrExceptions = exceptions;
+  const misongSkipped = (pipeline?.csv_skipped || []).filter((item) =>
+    (item.process_status || "").includes("misong") ||
+    (item.reasons || []).some((reason) => reason.includes("misong")),
+  );
+  const ocrBoxTotalFromStatus = useMemo(() => {
+    const docs = ocrStatus?.documents || [];
+    if (!docs.length) return null;
+    let total = 0;
+    let any = false;
+    for (const item of docs) {
+      if (typeof item.item_count === "number") {
+        total += item.item_count;
+        any = true;
+      }
+    }
+    return any ? total : null;
+  }, [ocrStatus]);
+
+  async function processPdfFiles(files: File[]): Promise<string[]> {
+    if (!files.length) return documents.map((doc) => doc.id);
+    setError("");
+    setNotice("");
+    const rejected = files.filter((file) => !isPdfOrZip(file));
+    const candidates = files.filter((file) => isPdfOrZip(file));
+
+    if (rejected.length) {
+      setError(`지원하지 않는 파일 ${rejected.length}개 (PDF/ZIP만 가능)`);
+    }
+    if (!candidates.length) {
+      setPdfProgress({
+        phase: "done",
+        selected: files.length,
+        uploaded: 0,
+        uploadFailed: 0,
+        skippedDuplicate: 0,
+      });
+      setNotice("업로드할 새 파일이 없습니다.");
+      return documents.map((doc) => doc.id);
+    }
+
+    setBusy("pdf-upload");
+    setPdfProgress({
+      phase: "upload",
+      selected: files.length,
+      uploaded: 0,
+      uploadFailed: 0,
+      skippedDuplicate: 0,
+    });
+    try {
+      const result = (await onUploadPdfs(candidates)) || { files: [], errors: [], duplicates: [] };
+      const skippedDuplicate = result.duplicates?.length || 0;
+      setPdfProgress((current) => ({
+        ...current,
+        phase: result.files.length ? "ocr" : "done",
+        uploaded: result.files.length,
+        uploadFailed: result.errors.length,
+        skippedDuplicate,
+      }));
+      const mergedIds = Array.from(
+        new Set([...documents.map((doc) => doc.id), ...result.files.map((doc) => doc.id)]),
+      );
+      if (!result.files.length) {
+        setNotice(
+          skippedDuplicate
+            ? `중복 ${skippedDuplicate}건 건너뜀 (동일 내용 · 기존 파일 유지)`
+            : result.errors.length
+              ? `업로드 실패 ${result.errors.length}건`
+              : "업로드할 새 파일이 없습니다.",
+        );
+        return mergedIds;
+      }
+      setBusy("pdf-ocr");
+      const ocr = await onRunOcr();
+      setPdfProgress((current) => ({
+        ...current,
+        phase: "done",
+        ocrSuccess: ocr?.summary.success,
+        ocrFailed: ocr?.summary.failed,
+      }));
+      const dupNote = skippedDuplicate ? ` · 중복생략 ${skippedDuplicate}` : "";
+      setNotice(
+        `장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
+      );
+      return mergedIds;
+    } catch (processError) {
+      setError(processError instanceof Error ? processError.message : "장끼 처리 실패");
+      setPdfProgress((current) => ({ ...current, phase: "done" }));
+      return documents.map((doc) => doc.id);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function runPipelineForOrder(
+    order: {
+      order_id: string;
+      filename: string;
+      row_count: number;
+    },
+    documentIds?: string[],
+  ) {
+    setBusy("order-pipeline");
+    setError("");
+    setNotice(`발주 '${order.filename}' · 장끼 연결·입고 계산 중…`);
+    try {
+      const ids = documentIds?.length ? documentIds : documents.map((doc) => doc.id);
+      const response = await fetch(`${apiBase}/api/receiving/auto-run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          order_id: order.order_id,
+          document_ids: ids,
+          create_export: true,
+        }),
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      const result = (await response.json()) as PipelineResult;
+      onPipelineChange(result);
+      setNotice(
+        `처리 완료 · 후보 ${result.summary.product_candidate_rows ?? result.summary.janggi_product_rows ?? 0} · 유효 ${result.summary.janggi_usable_rows ?? result.summary.usable_ocr ?? 0} · 연결 ${result.summary.janggi_linked_to_order ?? result.summary.auto_matched_order_rows ?? 0} · 검수 ${result.summary.janggi_link_review_required ?? result.summary.match_review_required ?? 0}`,
+      );
+    } catch (pipelineError) {
+      setError(pipelineError instanceof Error ? pipelineError.message : "자동 입고 처리 실패");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function processOrderFile(file: File, documentIds?: string[]) {
+    if (!isSupportedOrderExcel(file)) {
+      setError("발주 파일은 .xlsx / .xlsm 만 지원합니다. 원본은 수정되지 않습니다.");
+      return;
+    }
+    setBusy("order-pipeline");
+    setError("");
+    setNotice("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const upload = await fetch(`${apiBase}/api/orders`, { method: "POST", body: formData });
+      if (!upload.ok) throw new Error(await responseMessage(upload));
+      const order = (await upload.json()) as { order_id: string; filename: string; row_count: number };
+      onActiveOrderChange(order);
+      await runPipelineForOrder(order, documentIds);
+    } catch (pipelineError) {
+      setError(pipelineError instanceof Error ? pipelineError.message : "자동 입고 처리 실패");
+      setBusy(null);
+    }
+  }
+
+  async function processMixedFiles(files: File[]) {
+    const { pdfs, orders, rejected } = splitDroppedFiles(files);
+    if (rejected.length) {
+      setError(`지원하지 않는 파일 ${rejected.length}개 (PDF/ZIP · xlsx/xlsm만 가능)`);
+    }
+    if (!pdfs.length && !orders.length) {
+      setNotice("업로드할 PDF/ZIP 또는 발주 엑셀이 없습니다.");
+      return;
+    }
+    let docIds = documents.map((doc) => doc.id);
+    if (pdfs.length) {
+      docIds = await processPdfFiles(pdfs);
+    }
+    if (orders.length) {
+      await processOrderFile(orders[0], docIds);
+      if (orders.length > 1) {
+        setNotice((prev) => `${prev ? `${prev} · ` : ""}발주 엑셀은 첫 파일만 사용 (${orders[0].name})`);
+      }
+    }
+  }
+
+  function handleDrop(kind: DropKind, event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDragOver(null);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (!files.length) return;
+    const { pdfs, orders } = splitDroppedFiles(files);
+    // Either zone (or mixed) may receive Excel + ZIP together — auto-route.
+    if (pdfs.length && orders.length) {
+      void processMixedFiles(files);
+      return;
+    }
+    if (kind === "pdf" || (kind === "mixed" && pdfs.length)) {
+      void processPdfFiles(pdfs.length ? pdfs : files);
+      return;
+    }
+    if (orders.length) {
+      void processOrderFile(orders[0]);
+      return;
+    }
+    if (kind === "order") {
+      void processOrderFile(files[0]);
+      return;
+    }
+    void processMixedFiles(files);
+  }
+
+  async function rebuildExportAndShowDownloads(): Promise<string | null> {
+    const pipelineId = pipeline?.pipeline_id;
+    if (!pipelineId) {
+      setError("내보낼 파이프라인이 없습니다. 발주·장끼를 먼저 처리하세요.");
+      return null;
+    }
+    setBusy("order-pipeline");
+    setError("");
+    setNotice("엑셀 수정분을 반영해 결과 파일을 다시 만드는 중…");
+    try {
+      const refresh = await fetch(
+        `${apiBase}/api/receiving/pipelines/${pipelineId}/refresh?rematch=false`,
+        { method: "POST" },
+      );
+      if (!refresh.ok) throw new Error(await responseMessage(refresh));
+      const refreshed = (await refresh.json()) as { pipeline?: PipelineResult } & PipelineResult;
+      const nextPipe = (refreshed.pipeline || refreshed) as PipelineResult;
+      const receivingRunId = nextPipe.receiving_run_id;
+      if (!receivingRunId) throw new Error("입고 실행 ID가 없습니다.");
+      const response = await fetch(`${apiBase}/api/receiving/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ receiving_run_id: receivingRunId }),
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      const data = (await response.json()) as { export_id?: string; export?: { export_id?: string } };
+      const id = String(data.export_id || data.export?.export_id || "");
+      onPipelineChange({
+        ...nextPipe,
+        export_id: id || nextPipe.export_id,
+        export: id ? { export_id: id } : nextPipe.export,
+      });
+      setShowDownloads(true);
+      setNotice("결과 파일에 작업대 수정분이 반영되었습니다. 아래에서 다운로드하세요.");
+      return id || null;
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "결과 파일 생성 실패");
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function downloadFreshExport(kind: "receiving_csv" | "complete_xlsx") {
+    const id = await rebuildExportAndShowDownloads();
+    if (!id) return;
+    window.location.href = exportDownloadUrl(apiBase, id, kind);
+  }
+
+  const candidateRows = Number(
+    summary?.product_candidate_rows ?? summary?.janggi_product_rows ?? summary?.ocr_product_rows ?? 0,
+  );
+  const usableRows = Number(summary?.janggi_usable_rows ?? summary?.usable_ocr ?? 0);
+  const linkedRows = Number(
+    summary?.janggi_linked_to_order ?? summary?.auto_matched_order_rows ?? 0,
+  );
+  const pipelineUnlinked =
+    summary != null
+      ? Number(summary.janggi_unlinked ?? Math.max(usableRows - linkedRows - Number(summary.janggi_link_review_required || 0), 0))
+      : undefined;
+  const matchReviewRows = Number(
+    summary?.janggi_link_review_required ?? summary?.match_review_required ?? 0,
+  );
+  // Prefer live desk counts so 검수완료/연결 반영이 KPI에 바로 줄어든다.
+  const unlinkedRows = deskLive?.unlinked ?? pipelineUnlinked;
+  const reviewNeeded =
+    deskLive?.reviewNeeded ?? (summary != null ? ocrExceptions.length : undefined);
+  const linkedDisplay = deskLive?.linked ?? linkedRows;
+  const workComplete =
+    summary != null &&
+    usableRows > 0 &&
+    (unlinkedRows ?? 0) === 0 &&
+    (reviewNeeded ?? 0) === 0 &&
+    matchReviewRows === 0 &&
+    ocrExceptions.length === 0;
+
+  const kpi = [
+    {
+      label: "OCR 박스",
+      value: summary?.ocr_box_total ?? ocrBoxTotalFromStatus,
+      hint: "인식된 텍스트 박스",
+      tone: "gray",
+    },
+    {
+      label: "상품 후보",
+      value: summary ? candidateRows : undefined,
+      hint: "구조화 후보 ≠ 유효 행",
+      tone: "blue",
+    },
+    {
+      label: "유효 상품 행",
+      value: summary ? usableRows : undefined,
+      hint: "usable (자동 경로 진입)",
+      tone: "blue",
+    },
+    {
+      label: "발주 옵션 연결",
+      value: linkedDisplay,
+      hint: "자동 매칭 완료",
+      tone: "green",
+    },
+    {
+      label: "발주 옵션 미연결",
+      value: unlinkedRows,
+      hint: workComplete ? "연결 완료" : "usable 중 unmatched",
+      tone: "amber",
+    },
+    {
+      label: "검수 필요",
+      value: reviewNeeded,
+      hint: "작업대 미완료 행",
+      tone: "amber",
+    },
+    {
+      label: "입고 계산 완료",
+      value: summary?.receivable_lines,
+      hint: "CSV 반영 가능 ≠ 연결 수",
+      tone: "teal",
+    },
+    {
+      label: "미송 처리",
+      value: summary ? misongSkipped.length : undefined,
+      hint: "미송 표시 행",
+      tone: "gray",
+    },
+    {
+      label: "교환 처리",
+      value: summary?.exchange_count,
+      hint: "교환차감 건수",
+      tone: "gray",
+    },
+  ];
+
+  const uploading = busy === "pdf-upload" || busy === "pdf-ocr" || busy === "order-pipeline";
+
+  return (
+    <section className="wb" aria-label="입고 작업대">
+      <header className="wb-header">
+        <div className="wb-crumb">
+          <span aria-hidden="true">⌂</span>
+          <span>입고 작업대</span>
+        </div>
+        <time className="wb-date">{today || "—"}</time>
+        <div className="wb-header-row">
+          <h1>오늘의 사입 입고</h1>
+          <button
+            type="button"
+            className="wb-danger-btn"
+            onClick={() => onOpenTestReset?.()}
+            title="설정에서 테스트 데이터를 초기화합니다"
+          >
+            테스트 데이터 초기화
+          </button>
+        </div>
+        <p>장끼·발주를 올리면 OCR·매칭·작업대 수정까지 이 화면에서 끝냅니다.</p>
+      </header>
+
+      <div
+        className={`wb-dropzone is-mixed is-compact ${dragOver === "mixed" ? "is-dragover" : ""} ${busy ? "is-busy" : ""}`}
+        onDragEnter={(event) => {
+          event.preventDefault();
+          setDragOver("mixed");
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragOver(null);
+        }}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => handleDrop("mixed", event)}
+      >
+        <div className="wb-drop-icon is-blue" aria-hidden="true">
+          ☁
+        </div>
+        <strong>장끼 ZIP/PDF + 발주 엑셀을 함께 끌어다 놓으세요</strong>
+        <p>파일 종류를 자동 인식합니다 · ZIP·PDF는 OCR, 엑셀은 발주 매칭</p>
+        <div className="wb-drop-actions">
+          <button
+            type="button"
+            className="wb-btn wb-btn-secondary"
+            disabled={busy !== null || ocrBusy}
+            onClick={() => pdfInput.current?.click()}
+          >
+            장끼 선택
+          </button>
+          <button
+            type="button"
+            className="wb-btn wb-btn-secondary"
+            disabled={busy !== null || ocrBusy}
+            onClick={() => orderInput.current?.click()}
+          >
+            발주 엑셀 선택
+          </button>
+          <button
+            type="button"
+            className="wb-btn wb-btn-primary"
+            disabled={!pipeline?.pipeline_id || busy !== null}
+            onClick={() => void rebuildExportAndShowDownloads()}
+          >
+            결과 파일 다운로드
+          </button>
+        </div>
+        <p className="wb-hint" style={{ marginTop: "0.5rem" }}>
+          미송확인 거래처(발주 있음·장끼 없음)는 아래 작업대 상단의{" "}
+          <strong>미송확인 거래처</strong> 버튼·노란 띠에서 열고 복사할 수 있습니다.
+        </p>
+        <input
+          accept="application/pdf,.pdf,application/zip,.zip,.xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          hidden
+          multiple
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            void processMixedFiles(files);
+          }}
+          ref={pdfInput}
+          type="file"
+        />
+        <input
+          accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          hidden
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void processOrderFile(file);
+          }}
+          ref={orderInput}
+          type="file"
+        />
+        {pdfProgress.phase !== "idle" ? (
+          <div className="wb-progress" aria-live="polite">
+            {pdfProgress.phase === "upload" && "업로드 중…"}
+            {pdfProgress.phase === "ocr" && "OCR 처리 중…"}
+            {pdfProgress.phase === "done" &&
+              `완료 · 업로드 ${pdfProgress.uploaded} · OCR 성공 ${pdfProgress.ocrSuccess ?? "—"} · 실패 ${pdfProgress.ocrFailed ?? "—"}`}
+          </div>
+        ) : null}
+        {activeOrder ? (
+          <div className="wb-progress">
+            발주 {activeOrder.filename} · 기준 행 {activeOrder.row_count}
+            <button
+              type="button"
+              className="wb-link-btn"
+              style={{ marginLeft: "0.75rem" }}
+              disabled={busy !== null || ocrBusy || documents.length === 0}
+              onClick={() => void runPipelineForOrder(activeOrder)}
+            >
+              파이프라인 재생성
+            </button>
+          </div>
+        ) : null}
+        {showDownloads && exportId ? (
+          <ul className="wb-download-list is-inline">
+            <li>
+              <button
+                type="button"
+                className="wb-link-btn"
+                disabled={busy !== null}
+                onClick={() => void downloadFreshExport("receiving_csv")}
+              >
+                {`입고엑셀${exportDateStamp()}.csv`} (쉼표로 분리)
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                className="wb-link-btn"
+                disabled={busy !== null}
+                onClick={() => void downloadFreshExport("complete_xlsx")}
+              >
+                {`완료엑셀${exportDateStamp()}.xlsx`}
+              </button>
+            </li>
+          </ul>
+        ) : null}
+      </div>
+
+      {uploading ? <p className="wb-inline-status">처리 중 — 화면을 막지 않습니다.</p> : null}
+      {error ? (
+        <p className="wb-alert is-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {notice ? <p className="wb-alert is-info">{notice}</p> : null}
+
+      {summary ? (
+        <p className={`wb-alert ${workComplete ? "is-info" : "is-error"}`} role="status">
+          {workComplete
+            ? `작업 완료 · 유효 ${usableRows}행 · 발주 연결 ${linkedRows}건`
+            : `작업 미완료 · 후보 ${candidateRows} · 유효 ${usableRows} · 연결 ${linkedDisplay} · 미연결 ${unlinkedRows ?? "—"} · 검수 ${reviewNeeded ?? "—"}`}
+        </p>
+      ) : null}
+
+      <div className="wb-kpi-grid" aria-label="장끼 중심 현황">
+        {kpi.map((item) => (
+          <article key={item.label} className={`wb-kpi tone-${item.tone}`}>
+            <small>{item.label}</small>
+            <strong>{item.value == null ? "—" : item.value}</strong>
+            <span>{item.hint}</span>
+          </article>
+        ))}
+      </div>
+
+      <section className="wb-desk-embed" aria-label="발주 작업대">
+        <OrderDeskWorkbench
+          apiBase={apiBase}
+          orderId={activeOrder?.order_id || null}
+          orderFilename={activeOrder?.filename || null}
+          documents={documents}
+          matchRunId={pipeline?.match_run_id || null}
+          pipelineId={pipeline?.pipeline_id || null}
+          exportId={exportId}
+          embedded
+          onDeskStats={setDeskLive}
+          onExportReady={(id) =>
+            onPipelineChange(
+              pipeline
+                ? { ...pipeline, export_id: id, export: { export_id: id } }
+                : pipeline,
+            )
+          }
+        />
+      </section>
+    </section>
+  );
+}
