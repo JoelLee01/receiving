@@ -13,7 +13,7 @@ import {
   SuppliersView,
   VaultView,
 } from "../components/SecondaryViews";
-import { API_BASE, responseMessage } from "../lib/api";
+import { API_BASE, checkHealth, getApiBase, responseMessage } from "../lib/api";
 
 type PdfDocument = {
   id: string;
@@ -74,18 +74,44 @@ export default function HomePage() {
     temp_counts?: Record<string, number>;
   } | null>(null);
   const [sessionBootNotice, setSessionBootNotice] = useState("");
+  const [apiBase, setApiBase] = useState(API_BASE);
 
   const refreshDocuments = useCallback(async () => {
-    const response = await fetch(`${API_BASE}/api/pdfs`);
-    if (!response.ok) throw new Error(await responseMessage(response));
-    const docs = (await response.json()) as PdfDocument[];
-    setDocuments(docs);
-    return docs;
+    const base = getApiBase();
+    if (!base) throw new Error("API 서버가 연결되지 않았습니다.");
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`${base}/api/pdfs`, { signal: controller.signal });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      const docs = (await response.json()) as PdfDocument[];
+      setDocuments(docs);
+      return docs;
+    } finally {
+      window.clearTimeout(timer);
+    }
   }, []);
 
   const refreshOcr = useCallback(async () => {
+    const base = getApiBase();
+    if (!base) {
+      setOcrStatus({
+        summary: { total: 0, success: 0, failed: 0, pending: 0, running: 0 },
+        documents: [],
+      });
+      return;
+    }
     try {
-      const response = await fetch(`${API_BASE}/api/ocr/status?dpi=200&source=rendered`);
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 8000);
+      let response: Response;
+      try {
+        response = await fetch(`${base}/api/ocr/status?dpi=200&source=rendered`, {
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
       if (!response.ok) {
         // Session reset / mid-delete can briefly fail; keep workbench usable.
         setOcrStatus({
@@ -104,30 +130,68 @@ export default function HomePage() {
   }, []);
 
   const refreshSessionInfo = useCallback(async () => {
-    const response = await fetch(`${API_BASE}/api/system/session`);
-    if (!response.ok) return;
-    const payload = (await response.json()) as {
-      mode: string;
-      active: boolean;
-      learning?: { option_rules?: number; supplier_alias_entries?: number; product_field_entries?: number };
-      temp_counts?: Record<string, number>;
-    };
-    setSessionInfo(payload);
+    const base = getApiBase();
+    if (!base) return;
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 5000);
+      let response: Response;
+      try {
+        response = await fetch(`${base}/api/system/session`, { signal: controller.signal });
+      } finally {
+        window.clearTimeout(timer);
+      }
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        mode: string;
+        active: boolean;
+        learning?: { option_rules?: number; supplier_alias_entries?: number; product_field_entries?: number };
+        temp_counts?: Record<string, number>;
+      };
+      setSessionInfo(payload);
+    } catch {
+      // Offline — keep shell usable.
+    }
   }, []);
 
   useEffect(() => {
     let alive = true;
+    const resolved = getApiBase();
+    setApiBase(resolved);
+
     async function boot() {
-      try {
-        const health = await fetch(`${API_BASE}/health`);
-        if (alive) setHealthOk(health.ok);
-      } catch {
-        if (alive) setHealthOk(false);
+      if (!resolved) {
+        if (alive) {
+          setHealthOk(false);
+          setSessionBootNotice(
+            "클라우드 UI · API 미연결 — 화면만 열립니다. 입고/OCR은 PC에서 백엔드(:8000)와 함께 로컬로 쓰세요.",
+          );
+        }
+        return;
       }
+
+      const ok = await checkHealth(2500);
+      if (alive) setHealthOk(ok);
+      if (!ok) {
+        if (alive) {
+          setSessionBootNotice(
+            "백엔드 연결 안 됨 — 화면은 열립니다. PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
+          );
+        }
+        return;
+      }
+
       try {
         // Preserve work data across refresh. Explicit reset stays on the
         // "테스트 데이터 초기화" button only — never auto-purge on boot.
-        const docsResponse = await fetch(`${API_BASE}/api/pdfs`);
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 8000);
+        let docsResponse: Response;
+        try {
+          docsResponse = await fetch(`${resolved}/api/pdfs`, { signal: controller.signal });
+        } finally {
+          window.clearTimeout(timer);
+        }
         if (!docsResponse.ok) throw new Error(await responseMessage(docsResponse));
         const docs = (await docsResponse.json()) as PdfDocument[];
         // Always apply list/pipeline restore even under React Strict Mode remounts.
@@ -135,7 +199,9 @@ export default function HomePage() {
         await refreshOcr();
         await refreshSessionInfo();
 
-        const ordersResponse = await fetch(`${API_BASE}/api/orders`);
+        const ordersResponse = await fetch(`${resolved}/api/orders`, {
+          signal: AbortSignal.timeout(8000),
+        });
         if (ordersResponse.ok) {
           const orders = (await ordersResponse.json()) as Array<{
             order_id: string;
@@ -153,7 +219,9 @@ export default function HomePage() {
           }
         }
 
-        const latestResponse = await fetch(`${API_BASE}/api/receiving/pipelines/latest`);
+        const latestResponse = await fetch(`${resolved}/api/receiving/pipelines/latest`, {
+          signal: AbortSignal.timeout(8000),
+        });
         if (latestResponse.ok) {
           const latest = (await latestResponse.json()) as {
             pipeline?: PipelineResult | null;
@@ -187,17 +255,19 @@ export default function HomePage() {
         }
       } catch {
         // Keep shell usable even if backend is briefly down.
+        if (alive) {
+          setHealthOk(false);
+          setSessionBootNotice(
+            "백엔드 연결 안 됨 — 화면은 열립니다. PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
+          );
+        }
       }
     }
     void boot();
     const timer = window.setInterval(() => {
-      void fetch(`${API_BASE}/health`)
-        .then((response) => {
-          if (alive) setHealthOk(response.ok);
-        })
-        .catch(() => {
-          if (alive) setHealthOk(false);
-        });
+      void checkHealth(2500).then((ok) => {
+        if (alive) setHealthOk(ok);
+      });
     }, 10000);
     return () => {
       alive = false;
@@ -212,9 +282,10 @@ export default function HomePage() {
   }, [documents.length, pipeline, activeOrder, refreshSessionInfo]);
 
   async function uploadPdfs(files: File[]) {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
     const formData = new FormData();
     for (const file of files) formData.append("files", file);
-    const response = await fetch(`${API_BASE}/api/pdfs`, { method: "POST", body: formData });
+    const response = await fetch(`${apiBase}/api/pdfs`, { method: "POST", body: formData });
     if (!response.ok) throw new Error(await responseMessage(response));
     const payload = (await response.json()) as {
       files?: PdfDocument[];
@@ -231,9 +302,10 @@ export default function HomePage() {
   }
 
   async function runOcr() {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
     setOcrBusy(true);
     try {
-      const response = await fetch(`${API_BASE}/api/ocr/batch`, {
+      const response = await fetch(`${apiBase}/api/ocr/batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dpi: 200, source: "rendered" }),
@@ -250,10 +322,11 @@ export default function HomePage() {
   }
 
   async function retryOcr(documentId: string) {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
     setOcrBusy(true);
     try {
       const response = await fetch(
-        `${API_BASE}/api/ocr/documents/${documentId}/retry?dpi=200&source=rendered`,
+        `${apiBase}/api/ocr/documents/${documentId}/retry?dpi=200&source=rendered`,
         { method: "POST" },
       );
       if (!response.ok) throw new Error(await responseMessage(response));
@@ -264,7 +337,8 @@ export default function HomePage() {
   }
 
   async function deletePdf(documentId: string) {
-    const response = await fetch(`${API_BASE}/api/pdfs/${documentId}`, { method: "DELETE" });
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
+    const response = await fetch(`${apiBase}/api/pdfs/${documentId}`, { method: "DELETE" });
     if (!response.ok && response.status !== 204) throw new Error(await responseMessage(response));
     const docs = await refreshDocuments();
     await refreshOcr();
@@ -275,7 +349,8 @@ export default function HomePage() {
   }
 
   async function purgeAllPdfs() {
-    const response = await fetch(`${API_BASE}/api/pdfs/purge-all`, {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
+    const response = await fetch(`${apiBase}/api/pdfs/purge-all`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirm: true }),
@@ -315,7 +390,7 @@ export default function HomePage() {
   if (section === "review" && reviewQueue.length) {
     content = (
       <ExceptionReviewView
-        apiBase={API_BASE}
+        apiBase={apiBase}
         queue={reviewQueue}
         initialIndex={reviewIndex}
         orderId={activeOrder?.order_id || null}
@@ -325,7 +400,7 @@ export default function HomePage() {
           void (async () => {
             try {
               const response = await fetch(
-                `${API_BASE}/api/receiving/pipelines/latest/refresh`,
+                `${apiBase}/api/receiving/pipelines/latest/refresh`,
                 { method: "POST" },
               );
               if (response.ok) {
@@ -342,7 +417,7 @@ export default function HomePage() {
           void (async () => {
             try {
               const response = await fetch(
-                `${API_BASE}/api/receiving/pipelines/latest/refresh?rematch=true`,
+                `${apiBase}/api/receiving/pipelines/latest/refresh?rematch=true`,
                 { method: "POST" },
               );
               if (response.ok) {
@@ -408,7 +483,7 @@ export default function HomePage() {
   } else if (section === "orderDesk") {
     content = (
       <OrderDeskWorkbench
-        apiBase={API_BASE}
+        apiBase={apiBase}
         orderId={activeOrder?.order_id || pipeline?.order_id || null}
         orderFilename={activeOrder?.filename || pipeline?.order_filename || null}
         documents={documents}
@@ -423,7 +498,7 @@ export default function HomePage() {
   } else if (section === "vault") {
     content = (
       <VaultView
-        apiBase={API_BASE}
+        apiBase={apiBase}
         documents={documents}
         ocrBusy={ocrBusy}
         ocrById={ocrById}
@@ -433,17 +508,17 @@ export default function HomePage() {
       />
     );
   } else if (section === "suppliers") {
-    content = <SuppliersView apiBase={API_BASE} />;
+    content = <SuppliersView apiBase={apiBase} />;
   } else if (section === "orders") {
-    content = <OrdersView apiBase={API_BASE} />;
+    content = <OrdersView apiBase={apiBase} />;
   } else if (section === "misong") {
     content = <MisongExchangeView pipeline={pipeline as never} />;
   } else if (section === "history") {
-    content = <HistoryView apiBase={API_BASE} />;
+    content = <HistoryView apiBase={apiBase} />;
   } else if (section === "settings") {
     content = (
       <SettingsView
-        apiBase={API_BASE}
+        apiBase={apiBase}
         onTestResetComplete={async () => {
           setPipeline(null);
           setActiveOrder(null);
@@ -458,7 +533,7 @@ export default function HomePage() {
   } else {
     content = (
       <ReceivingWorkbench
-        apiBase={API_BASE}
+        apiBase={apiBase}
         documents={documents}
         ocrStatus={ocrStatus}
         ocrBusy={ocrBusy}

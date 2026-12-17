@@ -95,7 +95,17 @@ export default function AppShell({ section, onNavigate, healthOk, children }: Pr
         </aside>
       ) : null}
 
-      <div className="saip-main">{children}</div>
+      <div className="saip-main">
+        {healthOk === false ? (
+          <div className="saip-offline-banner" role="status">
+            <strong>백엔드 없이 화면만 열림</strong>
+            <span>
+              입고·OCR·발주 저장은 PC에서 API(:8000)를 켠 로컬 UI에서 사용하세요. 이 클라우드 주소는 미리보기용입니다.
+            </span>
+          </div>
+        ) : null}
+        {children}
+      </div>
     </div>
   );
 }

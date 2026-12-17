@@ -114,8 +114,15 @@ app.add_middleware(
         "http://localhost:4000",
         "http://127.0.0.1:4000",
     ],
-    # Vercel preview/production frontends calling local API from the browser.
-    allow_origin_regex=r"https://.*\.vercel\.app",
+    # Vercel frontends + same-LAN browsers (http://192.168.x.x:3000 → :8000).
+    allow_origin_regex=(
+        r"https://.*\.vercel\.app|"
+        r"https?://("
+        r"localhost|127\.0\.0\.1|"
+        r"(?:192\.168|10)\.\d{1,3}\.\d{1,3}|"
+        r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
+        r")(?::\d+)?"
+    ),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],

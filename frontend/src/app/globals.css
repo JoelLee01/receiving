@@ -181,6 +181,32 @@ code { font-size: 12px; color: var(--muted); }
 .saip-health.is-ok span { color: #34d399; }
 .saip-health.is-bad span { color: #f87171; }
 .saip-sidebar-foot small { color: #64748b; font-size: 11px; }
+.saip-offline-banner {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: baseline;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  color: #9a3412;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.saip-offline-banner strong {
+  font-size: 13px;
+  color: #c2410c;
+}
+.saip-shell.is-desk-focus .saip-offline-banner {
+  margin-bottom: 6px;
+}
+.saip-shell.is-desk-focus .saip-main > .saip-offline-banner {
+  flex: 0 0 auto;
+  display: flex;
+}
 .saip-main {
   min-width: 0;
   min-height: 100vh;

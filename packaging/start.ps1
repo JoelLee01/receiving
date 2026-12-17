@@ -1,4 +1,8 @@
 ﻿#Requires -Version 5.1
+param(
+  [switch]$NoBrowser,
+  [switch]$ApiOnly
+)
 $ErrorActionPreference = "Stop"
 
 $PackagingDir = $PSScriptRoot
@@ -15,10 +19,33 @@ $UiMetaFile = Join-Path $RuntimeDir "ui.meta.json"
 $BundledPython = Join-Path $Vendor "python\python.exe"
 $BundledNode = Join-Path $Vendor "node\node.exe"
 $VenvPython = Join-Path $Backend ".venv\Scripts\python.exe"
+$RootVenvPython = Join-Path $Root ".venv\Scripts\python.exe"
 $StandaloneServer = Join-Path $Frontend ".next\standalone\server.js"
+$BindHost = "0.0.0.0"
 $ApiUrl = "http://127.0.0.1:8000"
 $UiUrl = "http://127.0.0.1:3000"
 $HealthUrl = "$ApiUrl/health"
+
+function Get-LanIPv4 {
+  try {
+    $addrs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+      Where-Object {
+        $_.IPAddress -notlike "127.*" -and
+        $_.IPAddress -notlike "169.254.*" -and
+        $_.PrefixOrigin -ne "WellKnown"
+      }
+    $wifi = $addrs | Where-Object { $_.InterfaceAlias -match "Wi-?Fi|WLAN|무선" } | Select-Object -First 1
+    if ($wifi) { return $wifi.IPAddress }
+    $first = $addrs | Select-Object -First 1
+    if ($first) { return $first.IPAddress }
+  } catch {
+    # fall through
+  }
+  return $null
+}
+$LanIp = Get-LanIPv4
+$LanApiUrl = if ($LanIp) { "http://${LanIp}:8000" } else { $null }
+$LanUiUrl = if ($LanIp) { "http://${LanIp}:3000" } else { $null }
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $LogDir | Out-Null
 
@@ -35,6 +62,9 @@ if (Test-Path $BundledPython) {
 } elseif (Test-Path $VenvPython) {
   $Python = $VenvPython
   Write-Info "Using backend venv Python: $Python"
+} elseif (Test-Path $RootVenvPython) {
+  $Python = $RootVenvPython
+  Write-Info "Using repo root venv Python: $Python"
 } else {
   $Python = $null
 }
@@ -141,9 +171,11 @@ if (-not $Python -or -not (Test-Path $Python)) {
   Write-Err "Python runtime missing. Use portable ZIP (vendor\python) or run packaging\install.ps1."
   exit 1
 }
-if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
-  Write-Err "Node.js runtime missing. Use portable ZIP (vendor\node) or install Node 20+."
-  exit 1
+if (-not $ApiOnly) {
+  if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
+    Write-Err "Node.js runtime missing. Use portable ZIP (vendor\node) or install Node 20+."
+    exit 1
+  }
 }
 
 # Prefer GPU when Paddle CUDA works; set PADDLEOCR_DEVICE=cpu to force CPU.
@@ -156,10 +188,10 @@ Write-Info "User data (preserved on update): $StoragePath"
 # --- Backend ---
 $apiAlready = Ensure-NotDuplicate -PidFile $ApiPidFile -MetaFile $ApiMetaFile -HealthCheckUrl $HealthUrl -Port 8000 -Label "API"
 if (-not $apiAlready) {
-  Write-Info "Starting FastAPI on 127.0.0.1:8000"
+  Write-Info "Starting FastAPI on ${BindHost}:8000 (LAN reachable)"
   $apiLog = Join-Path $LogDir "api.log"
   $apiErr = Join-Path $LogDir "api.err.log"
-  $apiArgs = "-m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+  $apiArgs = "-m uvicorn app.main:app --host $BindHost --port 8000"
   $apiProc = Start-Process `
     -FilePath $Python `
     -ArgumentList $apiArgs `
@@ -183,8 +215,16 @@ if (-not (Wait-HttpOk -Url $HealthUrl -Attempts 45 -DelaySec 1 -Label "API healt
 $apiListenPid = Get-ListeningPid -Port 8000
 if ($apiListenPid) {
   Set-Content -Path $ApiPidFile -Value $apiListenPid -Encoding ascii
-  Save-ProcessMeta -Path $ApiMetaFile -ProcessId $apiListenPid -Kind "api" -CommandLine "uvicorn app.main:app --host 127.0.0.1 --port 8000"
+  Save-ProcessMeta -Path $ApiMetaFile -ProcessId $apiListenPid -Kind "api" -CommandLine "uvicorn app.main:app --host $BindHost --port 8000"
   Write-Info "API listening pid $apiListenPid"
+}
+
+if ($ApiOnly) {
+  Write-Host ""
+  Write-Host "Running: API $ApiUrl  (UI skipped)"
+  if ($LanApiUrl) { Write-Host "Same Wi-Fi API: $LanApiUrl" }
+  Write-Host "Stop with: packaging\stop.bat"
+  exit 0
 }
 
 # --- Frontend ---
@@ -196,7 +236,8 @@ if (-not $uiAlready) {
   $uiErr = Join-Path $LogDir "ui.err.log"
 
   if (Test-Path $StandaloneServer) {
-    Write-Info "Starting Next.js standalone on 127.0.0.1:3000"
+    Write-Info "Starting Next.js standalone on ${BindHost}:3000 (LAN reachable)"
+    $env:HOSTNAME = $BindHost
     $uiProc = Start-Process `
       -FilePath $NodeExe `
       -ArgumentList "`"$StandaloneServer`"" `
@@ -208,7 +249,7 @@ if (-not $uiAlready) {
     $uiCmd = "$NodeExe $StandaloneServer"
   } else {
     Write-Err "Frontend standalone missing: $StandaloneServer"
-    Write-Err "배포 패키지가 완전한지 확인하세요."
+    Write-Err "배포 패키지가 완전한지 확인하세요. (API만 필요하면 -ApiOnly)"
     exit 1
   }
 
@@ -231,9 +272,15 @@ if ($uiListenPid) {
   Write-Info "UI listening pid $uiListenPid"
 }
 
-Write-Info "Opening browser $UiUrl"
-Start-Process $UiUrl
+if (-not $NoBrowser) {
+  Write-Info "Opening browser $UiUrl"
+  Start-Process $UiUrl
+}
 Write-Host ""
 Write-Host "Running: API $ApiUrl  |  UI $UiUrl"
+if ($LanUiUrl) {
+  Write-Host "Same Wi-Fi other PC: $LanUiUrl"
+  Write-Host "  (API from that page uses $LanApiUrl automatically)"
+}
 Write-Host "Stop with: packaging\stop.bat"
 exit 0
