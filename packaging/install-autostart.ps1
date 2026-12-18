@@ -2,10 +2,16 @@
 <#
   Windows 로그인 시 백엔드(API :8000)를 자동 기동합니다.
   - 이 PC를 켜고 로그인만 하면 API가 떠 있습니다.
-  - 절전/종료하면 멈춥니다. (다른 PC·인터넷 공개는 아님, 127.0.0.1만)
+  - 절전/종료하면 멈춥니다. (다른 PC·인터넷 공개는 아님, local 모드는 127.0.0.1만)
 #>
 param(
-  [switch]$WithUi
+  # Default: API + UI. Pass -ApiOnly to skip the Next.js UI.
+  [switch]$ApiOnly,
+  # Install/Vercel agent: local (127.0.0.1). Same-Wi-Fi stack: -BindMode lan
+  [ValidateSet("local", "lan")]
+  [string]$BindMode = "local",
+  # Register the scheduled task only; skip synchronous start (Setup uses this).
+  [switch]$Quiet
 )
 $ErrorActionPreference = "Stop"
 
@@ -23,8 +29,9 @@ $argList = @(
   "-ExecutionPolicy", "Bypass"
   "-File", "`"$StartPs1`""
   "-NoBrowser"
+  "-BindMode", $BindMode
 )
-if (-not $WithUi) {
+if ($ApiOnly) {
   $argList += "-ApiOnly"
 }
 
@@ -48,6 +55,7 @@ $principal = New-ScheduledTaskPrincipal `
   -LogonType Interactive `
   -RunLevel Limited
 
+# -Force replaces any prior registration (no duplicate tasks).
 Register-ScheduledTask `
   -TaskName $TaskName `
   -Action $action `
@@ -57,19 +65,33 @@ Register-ScheduledTask `
   -Force | Out-Null
 
 Write-Host "[OK] 자동 시작 등록: $TaskName"
-Write-Host "  로그인 시 API http://127.0.0.1:8000 기동"
-if ($WithUi) {
-  Write-Host "  UI(:3000)도 함께 기동 (standalone 빌드 필요)"
+Write-Host "  로그인 시 API 기동 (BindMode=$BindMode)"
+if ($ApiOnly) {
+  Write-Host "  API만 기동 (UI는 packaging\start.bat)"
 } else {
-  Write-Host "  API만 기동 (UI는 packaging\start.bat 또는 npm run dev)"
+  Write-Host "  UI(:3000)도 함께 기동 — 다른 PC: http://<이PC-IP>:3000"
 }
 Write-Host "해제: packaging\uninstall-autostart.bat"
+
+if ($Quiet) {
+  Write-Host "[OK] Quiet: 즉시 기동 생략 (스케줄러만 등록)"
+  exit 0
+}
+
 Write-Host ""
-Write-Host "지금 한 번 기동할까요? (이미 떠 있으면 그대로 둡니다)"
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $StartPs1 -NoBrowser -ApiOnly
+Write-Host "지금 한 번 기동합니다 (이미 떠 있으면 그대로 둡니다)…"
+$startArgs = @(
+  "-NoProfile",
+  "-ExecutionPolicy", "Bypass",
+  "-File", $StartPs1,
+  "-NoBrowser",
+  "-BindMode", $BindMode
+)
+if ($ApiOnly) { $startArgs += "-ApiOnly" }
+& powershell.exe @startArgs
 if ($LASTEXITCODE -ne 0) {
   Write-Host "[WARN] 즉시 기동 실패 — 로그: packaging\runtime\logs\" -ForegroundColor Yellow
   exit $LASTEXITCODE
 }
-Write-Host "[OK] API health 확인됨"
+Write-Host "[OK] 기동 확인됨"
 exit 0

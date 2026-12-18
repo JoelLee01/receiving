@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,11 +27,38 @@ OCRDPI = Literal[200, 300, 400]
 OCRSource = Literal["rendered", "processed"]
 OCR_VERSION = "PP-OCRv5"
 OCR_LANGUAGE = "korean"
+# Long-edge cap for predict input only (UI PNG stays full DPI). 0 disables.
+# 1280 keeps janggi text readable while cutting CPU pixels vs 1800.
+_DEFAULT_OCR_MAX_SIDE = 1280
+# Portable agent ships CPU-only Paddle — server_det is too heavy for daily full replace.
+_TEXT_DET_MODEL = "PP-OCRv5_mobile_det"
+_TEXT_REC_MODEL = "korean_PP-OCRv5_mobile_rec"
 
 _engine: Any | None = None
 _engine_lock = threading.Lock()
 _engine_init_ms: float | None = None
 _resolved_device: str | None = None
+_extra_engines: list[Any] = []
+
+
+def ocr_max_side() -> int:
+    raw = (os.getenv("OCR_MAX_SIDE") or str(_DEFAULT_OCR_MAX_SIDE)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = _DEFAULT_OCR_MAX_SIDE
+    return max(0, value)
+
+
+def ocr_infer_workers() -> int:
+    """Parallel page OCR workers. Default 1 — dual CPU engines often contend and run slower."""
+    explicit = (os.getenv("OCR_WORKERS") or "").strip()
+    if explicit:
+        try:
+            return max(1, min(4, int(explicit)))
+        except ValueError:
+            pass
+    return 1
 
 
 def resolve_ocr_device() -> str:
@@ -60,30 +89,59 @@ def resolve_ocr_device() -> str:
 OCR_DEVICE = (os.getenv("PADDLEOCR_DEVICE") or "auto").lower()
 
 
+def _new_paddle_engine() -> Any:
+    from paddleocr import PaddleOCR
+
+    device = resolve_ocr_device()
+    return PaddleOCR(
+        ocr_version=OCR_VERSION,
+        lang=OCR_LANGUAGE,
+        device=device,
+        text_detection_model_name=_TEXT_DET_MODEL,
+        text_recognition_model_name=_TEXT_REC_MODEL,
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+        # Match OCR_MAX_SIDE so det does not upscale our already-resized input.
+        text_det_limit_side_len=ocr_max_side() or 1280,
+        text_det_limit_type="max",
+    )
+
+
 def get_engine() -> Any:
     global _engine, _engine_init_ms, OCR_DEVICE
     if _engine is None:
         with _engine_lock:
             if _engine is None:
-                from paddleocr import PaddleOCR
-
                 device = resolve_ocr_device()
                 OCR_DEVICE = device
                 started = time.perf_counter()
-                _engine = PaddleOCR(
-                    ocr_version=OCR_VERSION,
-                    lang=OCR_LANGUAGE,
-                    device=device,
-                    use_doc_orientation_classify=False,
-                    use_doc_unwarping=False,
-                    use_textline_orientation=False,
-                )
+                _engine = _new_paddle_engine()
                 _engine_init_ms = round((time.perf_counter() - started) * 1000, 2)
                 print(
                     f"[ocr] engine ready device={device} init_ms={_engine_init_ms}",
                     flush=True,
                 )
     return _engine
+
+
+def _engine_pool(size: int) -> list[Any]:
+    """Return `size` engines (primary + extras). Safe for one-thread-per-engine use."""
+    global _extra_engines
+    primary = get_engine()
+    if size <= 1:
+        return [primary]
+    needed = size - 1 - len(_extra_engines)
+    for _ in range(max(0, needed)):
+        started = time.perf_counter()
+        engine = _new_paddle_engine()
+        _extra_engines.append(engine)
+        print(
+            f"[ocr] extra engine ready device={resolve_ocr_device()} "
+            f"init_ms={round((time.perf_counter() - started) * 1000, 2)}",
+            flush=True,
+        )
+    return [primary, *_extra_engines[: size - 1]]
 
 
 def get_engine_init_ms() -> float | None:
@@ -94,11 +152,16 @@ def warmup_engine() -> dict[str, Any]:
     """Initialize OCR engine once (safe to call at API startup)."""
     device = resolve_ocr_device()
     get_engine()
+    workers = ocr_infer_workers()
+    if workers > 1:
+        _engine_pool(workers)
     return {
         "device": device,
         "init_ms": _engine_init_ms,
         "ocr_version": OCR_VERSION,
         "language": OCR_LANGUAGE,
+        "workers": workers,
+        "max_side": ocr_max_side(),
     }
 
 
@@ -160,6 +223,82 @@ def _image_path(document_id: str, dpi: OCRDPI, source: OCRSource, page_number: i
     return ProcessedPath / document_id / str(dpi) / page_name
 
 
+def _pixmap_to_rgb_array(pixmap: Any) -> np.ndarray:
+    """Convert a PyMuPDF pixmap to contiguous RGB uint8 array (H, W, 3)."""
+    channels = int(pixmap.n)
+    array = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, channels)
+    if channels == 1:
+        array = np.stack([array[:, :, 0]] * 3, axis=-1)
+    elif channels == 4:
+        array = array[:, :, :3]
+    return np.ascontiguousarray(array)
+
+
+def _load_rgb_array(image_path: Path) -> np.ndarray:
+    with Image.open(image_path) as image:
+        return np.ascontiguousarray(np.asarray(image.convert("RGB")))
+
+
+def _prepare_ocr_array(image: np.ndarray) -> tuple[np.ndarray, float, int, int]:
+    """Resize for predict only. Returns (ocr_array, scale_to_original, orig_w, orig_h)."""
+    if image.ndim == 2:
+        image = np.stack([image] * 3, axis=-1)
+    elif image.shape[-1] == 4:
+        image = image[:, :, :3]
+    image = np.ascontiguousarray(image)
+    height, width = image.shape[:2]
+    max_side = ocr_max_side()
+    long_side = max(height, width)
+    if max_side <= 0 or long_side <= max_side:
+        return image, 1.0, width, height
+    scale = max_side / float(long_side)
+    new_w = max(1, int(round(width * scale)))
+    new_h = max(1, int(round(height * scale)))
+    resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR", Image.BILINEAR)
+    resized = np.ascontiguousarray(
+        np.asarray(Image.fromarray(image).resize((new_w, new_h), resample))
+    )
+    # Multiply OCR coords by this to map back onto the full-resolution UI image.
+    return resized, (width / float(new_w)), width, height
+
+
+def _scale_items_to_original(items: list[dict[str, Any]], scale_to_original: float) -> list[dict[str, Any]]:
+    if scale_to_original == 1.0:
+        return items
+    scaled: list[dict[str, Any]] = []
+    for item in items:
+        bbox = item.get("bbox") or [0.0, 0.0, 0.0, 0.0]
+        polygon = item.get("polygon") or []
+        scaled.append(
+            {
+                **item,
+                "bbox": [float(v) * scale_to_original for v in bbox],
+                "polygon": [
+                    [float(point[0]) * scale_to_original, float(point[1]) * scale_to_original]
+                    for point in polygon
+                ],
+            }
+        )
+    return scaled
+
+
+def _predict_array(engine: Any, image: np.ndarray) -> Any:
+    """Run predict on an in-memory RGB array; fall back to temp path if needed."""
+    try:
+        return engine.predict(image)
+    except Exception:
+        # Some PaddleOCR builds only accept file paths.
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
+            temp_path = Path(handle.name)
+        try:
+            Image.fromarray(image).save(temp_path)
+            return engine.predict(str(temp_path))
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
 def _run_page(
     *,
     engine: Any,
@@ -170,13 +309,18 @@ def _run_page(
     source: OCRSource,
     page_number: int,
     image_path: Path,
+    image_array: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    with Image.open(image_path) as image:
-        image_width, image_height = image.size
+    if image_array is not None:
+        rgb = image_array
+    else:
+        rgb = _load_rgb_array(image_path)
+    ocr_input, scale_to_original, image_width, image_height = _prepare_ocr_array(rgb)
+
     process = psutil.Process(os.getpid())
     rss_before = process.memory_info().rss
     started_at = time.perf_counter()
-    predictions = engine.predict(str(image_path))
+    predictions = _predict_array(engine, ocr_input)
     elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
     rss_after = process.memory_info().rss
 
@@ -184,8 +328,9 @@ def _run_page(
         raw_result = _json_safe(predictions[0].json)
     else:
         raw_result = {"res": {"rec_texts": [], "rec_scores": [], "dt_polys": []}}
-    items = _parsed_items(raw_result)
+    items = _scale_items_to_original(_parsed_items(raw_result), scale_to_original)
 
+    # Omit bulky `raw` from disk — items already carry text/bbox for the pipeline.
     saved_result = {
         "run_id": run_id,
         "document_id": document_id,
@@ -198,16 +343,21 @@ def _run_page(
         "device": OCR_DEVICE,
         "image_width": image_width,
         "image_height": image_height,
+        "ocr_max_side": ocr_max_side(),
+        "ocr_input_width": int(ocr_input.shape[1]),
+        "ocr_input_height": int(ocr_input.shape[0]),
         "elapsed_ms": elapsed_ms,
         "rss_before_bytes": rss_before,
         "rss_after_bytes": rss_after,
         "items": items,
-        "raw": raw_result,
     }
     result_path = OCRResultsPath / run_id / document_id / source / str(dpi) / f"page-{page_number:04d}.json"
     result_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = result_path.with_suffix(".json.tmp")
-    temporary_path.write_text(json.dumps(saved_result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    temporary_path.write_text(
+        json.dumps(saved_result, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
     temporary_path.replace(result_path)
 
     return {
@@ -222,32 +372,64 @@ def _run_page(
     }
 
 
+def _render_one_page_image(
+    *,
+    pdf_path: Path,
+    dpi: OCRDPI,
+    page_number: int,
+    image_path: Path,
+) -> np.ndarray:
+    """Render a single PDF page to PNG (UI) and return RGB array for OCR."""
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    with pymupdf.open(pdf_path) as pdf:
+        pixmap = pdf[page_number - 1].get_pixmap(dpi=dpi, alpha=False)
+        rgb = _pixmap_to_rgb_array(pixmap)
+        pixmap.save(image_path)
+        return rgb
+
+
 def _render_missing_pages(
     *,
     document_id: str,
     pdf_path: Path,
     dpi: OCRDPI,
     source: OCRSource,
-) -> tuple[int, float, list[Path]]:
-    """Render missing page images. Returns (page_count, render_ms, image_paths)."""
+) -> tuple[int, float, list[Path], dict[int, np.ndarray]]:
+    """Render missing page images. Returns (page_count, render_ms, image_paths, arrays_by_page)."""
+    arrays_by_page: dict[int, np.ndarray] = {}
     if source != "rendered":
         with pymupdf.open(pdf_path) as pdf:
             page_count = pdf.page_count
         paths = [_image_path(document_id, dpi, source, page) for page in range(1, page_count + 1)]
-        return page_count, 0.0, paths
+        return page_count, 0.0, paths, arrays_by_page
 
     started = time.perf_counter()
-    image_paths: list[Path] = []
     with pymupdf.open(pdf_path) as pdf:
         page_count = pdf.page_count
-        for page_index, page in enumerate(pdf):
-            page_number = page_index + 1
-            image_path = _image_path(document_id, dpi, source, page_number)
-            if not image_path.is_file():
-                image_path.parent.mkdir(parents=True, exist_ok=True)
-                page.get_pixmap(dpi=dpi, alpha=False).save(image_path)
-            image_paths.append(image_path)
-    return page_count, round((time.perf_counter() - started) * 1000, 2), image_paths
+    image_paths = [_image_path(document_id, dpi, source, page) for page in range(1, page_count + 1)]
+    missing = [
+        (page_number, image_path)
+        for page_number, image_path in enumerate(image_paths, start=1)
+        if not image_path.is_file()
+    ]
+    if missing:
+        # Parallel page rasterization — OCR inference stays serial on the shared engine.
+        cpu = os.cpu_count() or 4
+        workers = min(8, cpu, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    _render_one_page_image,
+                    pdf_path=pdf_path,
+                    dpi=dpi,
+                    page_number=page_number,
+                    image_path=image_path,
+                ): page_number
+                for page_number, image_path in missing
+            }
+            for fut, page_number in futures.items():
+                arrays_by_page[page_number] = fut.result()
+    return page_count, round((time.perf_counter() - started) * 1000, 2), image_paths, arrays_by_page
 
 
 def run_ocr_batch(
@@ -258,12 +440,14 @@ def run_ocr_batch(
     source: OCRSource,
 ) -> dict[str, Any]:
     init_started = time.perf_counter()
-    engine = get_engine()
+    workers = ocr_infer_workers()
+    engines = _engine_pool(workers)
     engine_ready_ms = round((time.perf_counter() - init_started) * 1000, 2)
     batch_started_at = time.perf_counter()
     process = psutil.Process(os.getpid())
     peak_rss = process.memory_info().rss
-    document_results: list[dict[str, Any]] = []
+    max_side = ocr_max_side()
+    page_infer_count = 0
     timing = {
         "engine_reuse_or_ready_ms": engine_ready_ms,
         "engine_init_ms": _engine_init_ms,
@@ -272,81 +456,139 @@ def run_ocr_batch(
         "ocr_infer_ms": 0.0,
         "save_ms": 0.0,
         "device": resolve_ocr_device(),
+        "max_side": max_side,
+        "workers": workers,
+        "pages": 0,
+        "avg_infer_ms": 0.0,
     }
 
+    # Doc scaffolding + flat page jobs (parallelize across docs; typical day = many 1-page PDFs).
+    doc_meta: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
     for document_id, filename, pdf_path in documents:
-        dpi_results: list[dict[str, Any]] = []
-        load_started = time.perf_counter()
-        # page_count via lightweight open inside render helper
-        timing["pdf_load_ms"] = round(
-            timing["pdf_load_ms"] + (time.perf_counter() - load_started) * 1000,
-            2,
-        )
+        dpi_blocks: dict[int, dict[str, Any]] = {}
+        page_count = 0
         for dpi in dpis:
-            page_count, render_ms, image_paths = _render_missing_pages(
+            page_count, render_ms, image_paths, arrays_by_page = _render_missing_pages(
                 document_id=document_id,
                 pdf_path=pdf_path,
                 dpi=dpi,
                 source=source,
             )
             timing["render_ms"] = round(timing["render_ms"] + render_ms, 2)
-            page_results: list[dict[str, Any]] = []
-            for page_number, image_path in enumerate(image_paths, start=1):
-                if not image_path.is_file():
-                    page_results.append(
-                        {
-                            "page": page_number,
-                            "error": "전처리 이미지가 없습니다. 먼저 해당 DPI 페이지를 전처리해 주세요.",
-                        }
-                    )
+            pages_out: list[dict[str, Any] | None] = [None] * len(image_paths)
+            for index, image_path in enumerate(image_paths):
+                page_number = index + 1
+                page_array = arrays_by_page.pop(page_number, None)
+                if page_array is None and not image_path.is_file():
+                    pages_out[index] = {
+                        "page": page_number,
+                        "error": "전처리 이미지가 없습니다. 먼저 해당 DPI 페이지를 전처리해 주세요.",
+                    }
                     continue
-                try:
-                    save_started = time.perf_counter()
-                    result = _run_page(
-                        engine=engine,
-                        run_id=run_id,
-                        document_id=document_id,
-                        filename=filename,
-                        dpi=dpi,
-                        source=source,
-                        page_number=page_number,
-                        image_path=image_path,
-                    )
-                    # _run_page already includes infer elapsed; approximate save as residual.
-                    timing["ocr_infer_ms"] = round(
-                        timing["ocr_infer_ms"] + float(result.get("elapsed_ms") or 0),
-                        2,
-                    )
-                    timing["save_ms"] = round(
-                        timing["save_ms"]
-                        + max(
-                            0.0,
-                            (time.perf_counter() - save_started) * 1000
-                            - float(result.get("elapsed_ms") or 0),
-                        ),
-                        2,
-                    )
-                    peak_rss = max(peak_rss, result["rss_after_bytes"])
-                    page_results.append(result)
-                except Exception as exc:
-                    page_results.append({"page": page_number, "error": str(exc)})
-            dpi_results.append({"dpi": dpi, "pages": page_results})
-        document_results.append(
+                jobs.append(
+                    {
+                        "document_id": document_id,
+                        "filename": filename,
+                        "dpi": dpi,
+                        "page_number": page_number,
+                        "page_index": index,
+                        "image_path": image_path,
+                        "image_array": page_array,
+                    }
+                )
+            dpi_blocks[int(dpi)] = {"dpi": dpi, "pages": pages_out}
+        doc_meta.append(
             {
                 "document_id": document_id,
                 "filename": filename,
                 "page_count": page_count,
+                "dpi_blocks": dpi_blocks,
+            }
+        )
+
+    engine_q: queue.Queue[Any] = queue.Queue()
+    for engine in engines:
+        engine_q.put(engine)
+
+    def _execute_job(job: dict[str, Any]) -> tuple[str, int, int, dict[str, Any], float]:
+        engine = engine_q.get()
+        wall_started = time.perf_counter()
+        try:
+            result = _run_page(
+                engine=engine,
+                run_id=run_id,
+                document_id=job["document_id"],
+                filename=job["filename"],
+                dpi=job["dpi"],
+                source=source,
+                page_number=job["page_number"],
+                image_path=job["image_path"],
+                image_array=job["image_array"],
+            )
+            wall_ms = (time.perf_counter() - wall_started) * 1000
+            return job["document_id"], int(job["dpi"]), int(job["page_index"]), result, wall_ms
+        except Exception as exc:
+            wall_ms = (time.perf_counter() - wall_started) * 1000
+            err = {"page": job["page_number"], "error": str(exc)}
+            return job["document_id"], int(job["dpi"]), int(job["page_index"]), err, wall_ms
+        finally:
+            engine_q.put(engine)
+
+    if jobs:
+        if workers <= 1:
+            outcomes = [_execute_job(job) for job in jobs]
+        else:
+            outcomes = []
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(_execute_job, job) for job in jobs]
+                for fut in as_completed(futures):
+                    outcomes.append(fut.result())
+        for document_id, dpi, page_index, result, wall_ms in outcomes:
+            block = next(
+                meta["dpi_blocks"][dpi]
+                for meta in doc_meta
+                if meta["document_id"] == document_id
+            )
+            block["pages"][page_index] = result
+            if "error" not in result:
+                infer_ms = float(result.get("elapsed_ms") or 0)
+                timing["ocr_infer_ms"] = round(timing["ocr_infer_ms"] + infer_ms, 2)
+                timing["save_ms"] = round(
+                    timing["save_ms"] + max(0.0, wall_ms - infer_ms),
+                    2,
+                )
+                page_infer_count += 1
+                peak_rss = max(peak_rss, int(result.get("rss_after_bytes") or peak_rss))
+
+    document_results: list[dict[str, Any]] = []
+    for meta in doc_meta:
+        dpi_results = []
+        for dpi in dpis:
+            block = meta["dpi_blocks"][int(dpi)]
+            pages = [page for page in block["pages"] if page is not None]
+            dpi_results.append({"dpi": dpi, "pages": pages})
+        document_results.append(
+            {
+                "document_id": meta["document_id"],
+                "filename": meta["filename"],
+                "page_count": meta["page_count"],
                 "dpis": dpi_results,
             }
         )
 
     total_ms = round((time.perf_counter() - batch_started_at) * 1000, 2)
     timing["total_ms"] = total_ms
+    timing["pages"] = page_infer_count
+    timing["avg_infer_ms"] = (
+        round(timing["ocr_infer_ms"] / page_infer_count, 2) if page_infer_count else 0.0
+    )
     print(
         "[ocr] batch "
-        f"docs={len(documents)} device={timing['device']} "
-        f"total_ms={total_ms} render_ms={timing['render_ms']} "
-        f"infer_ms={timing['ocr_infer_ms']} init_ms={timing['engine_init_ms']}",
+        f"docs={len(documents)} pages={page_infer_count} device={timing['device']} "
+        f"workers={workers} max_side={max_side} total_ms={total_ms} "
+        f"render_ms={timing['render_ms']} infer_ms={timing['ocr_infer_ms']} "
+        f"avg_infer_ms={timing['avg_infer_ms']} init_ms={timing['engine_init_ms']}",
         flush=True,
     )
     summary = {
@@ -365,7 +607,10 @@ def run_ocr_batch(
     run_directory.mkdir(parents=True, exist_ok=True)
     manifest_path = run_directory / "manifest.json"
     temporary_path = manifest_path.with_suffix(".json.tmp")
-    temporary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary_path.write_text(
+        json.dumps(summary, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
     temporary_path.replace(manifest_path)
     return summary
 

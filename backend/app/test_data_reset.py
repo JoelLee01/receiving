@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -105,20 +106,50 @@ def reset_test_data(
     failures.extend(vault.get("failures") or [])
 
     results = StoragePath / "results"
+    # Wipe independent trees in parallel — sequential rmtree felt slow on large OCR caches.
+    wipe_targets: list[tuple[str, Path]] = [
+        ("orders_originals", StoragePath / "orders" / "originals"),
+        ("orders_index", StoragePath / "orders" / "index"),
+        ("auto_pipelines", results / "auto-pipelines"),
+        ("exports", results / "exports"),
+        ("order_matches", results / "order-matches"),
+        ("receiving", results / "receiving"),
+        ("ocr_batches", results / "ocr-batches"),
+        ("ocr_edits", results / "ocr-edits"),
+        ("ocr_results", results / "ocr"),
+        ("ocr_reviews", results / "ocr-reviews"),
+        ("ocr_structures", results / "ocr-structures"),
+        ("ocr_status", results / "ocr-status"),
+        ("temporary", StoragePath / "temporary" / "rendered"),
+    ]
+    removed_counts: dict[str, int] = {}
+    local_failures: list[dict[str, str]] = []
+
+    def _wipe_one(item: tuple[str, Path]) -> tuple[str, int, list[dict[str, str]]]:
+        key, path = item
+        local: list[dict[str, str]] = []
+        count = _rmtree(path, local)
+        return key, count, local
+
+    with ThreadPoolExecutor(max_workers=min(8, len(wipe_targets))) as pool:
+        for key, count, local in pool.map(_wipe_one, wipe_targets):
+            removed_counts[key] = count
+            local_failures.extend(local)
+    failures.extend(local_failures)
     removed = {
-        "orders": _rmtree(StoragePath / "orders" / "originals", failures)
-        + _rmtree(StoragePath / "orders" / "index", failures),
-        "auto_pipelines": _rmtree(results / "auto-pipelines", failures),
-        "exports": _rmtree(results / "exports", failures),
-        "order_matches": _rmtree(results / "order-matches", failures),
-        "receiving": _rmtree(results / "receiving", failures),
-        "ocr_batches": _rmtree(results / "ocr-batches", failures),
-        "ocr_edits": _rmtree(results / "ocr-edits", failures),
-        "ocr_results": _rmtree(results / "ocr", failures),
-        "ocr_reviews": _rmtree(results / "ocr-reviews", failures),
-        "ocr_structures": _rmtree(results / "ocr-structures", failures),
-        "ocr_status": _rmtree(results / "ocr-status", failures),
-        "temporary": _rmtree(StoragePath / "temporary" / "rendered", failures),
+        "orders": int(removed_counts.get("orders_originals", 0))
+        + int(removed_counts.get("orders_index", 0)),
+        "auto_pipelines": int(removed_counts.get("auto_pipelines", 0)),
+        "exports": int(removed_counts.get("exports", 0)),
+        "order_matches": int(removed_counts.get("order_matches", 0)),
+        "receiving": int(removed_counts.get("receiving", 0)),
+        "ocr_batches": int(removed_counts.get("ocr_batches", 0)),
+        "ocr_edits": int(removed_counts.get("ocr_edits", 0)),
+        "ocr_results": int(removed_counts.get("ocr_results", 0)),
+        "ocr_reviews": int(removed_counts.get("ocr_reviews", 0)),
+        "ocr_structures": int(removed_counts.get("ocr_structures", 0)),
+        "ocr_status": int(removed_counts.get("ocr_status", 0)),
+        "temporary": int(removed_counts.get("temporary", 0)),
     }
 
     # Recreate empty work folders; learning stays untouched.

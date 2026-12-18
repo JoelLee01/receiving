@@ -118,6 +118,42 @@ class CompleteWorkbookTests(unittest.TestCase):
         original.close()
         complete.close()
 
+    def test_option_memo1_column_renamed_and_filled_as_입고수량(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(
+            [
+                "바코드번호",
+                "공급처명",
+                "사입상품명",
+                "옵션내용",
+                "발주수량",
+                "미송",
+                "교환",
+                "옵션메모1",
+                "옵션메모2",
+                "옵션메모3",
+            ]
+        )
+        sheet.append(["200", "테스트", "상품C", "핑크", 5, 0, 0, None, None, None])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        order = save_order_workbook("memo1.xlsx", buffer.getvalue())
+        detail = order_module.get_order_workbook(order["order_id"])
+        excel_row = detail["rows"][0]["excel_row"]
+        recv_col = int(detail["columns"]["received_qty"]) + 1
+        destination = Path(self._tmpdir.name) / "완료엑셀-memo1.xlsx"
+        write_complete_workbook_from_order(
+            order_id=order["order_id"],
+            destination=destination,
+            receiving_lines=[{"excel_row": excel_row, "received_qty": 4, "missing_qty": 1}],
+        )
+        complete = load_workbook(destination)
+        c_sheet = complete.active
+        self.assertEqual(c_sheet.cell(row=1, column=recv_col).value, "입고수량")
+        self.assertEqual(c_sheet.cell(row=excel_row, column=recv_col).value, 4)
+        complete.close()
+
     def test_applies_worksheet_overlay_without_touching_original(self) -> None:
         detail = order_module.get_order_workbook(self.order["order_id"])
         excel_row = detail["rows"][0]["excel_row"]

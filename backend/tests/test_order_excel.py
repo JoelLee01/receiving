@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.main import app
-from app.order_excel import OrderOriginalsPath, get_order_workbook, save_order_workbook
+from app.order_excel import (
+    OrderIndexPath,
+    OrderOriginalsPath,
+    get_order_workbook,
+    repair_received_qty_column_mapping,
+    save_order_workbook,
+)
 
 
 def _sample_workbook_bytes() -> bytes:
@@ -40,7 +46,55 @@ def _sample_workbook_bytes() -> bytes:
     return buffer.getvalue()
 
 
+def _workbook_with_option_memo1_bytes() -> bytes:
+    """Real Sellmate-style header: no 입고수량, unused 옵션메모1/2/3."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(
+        [
+            "바코드번호",
+            "옵션관리등급",
+            "공급처명",
+            "사입상품명",
+            "옵션내용",
+            "발주수량",
+            "미송",
+            "교환",
+            "옵션메모1",
+            "옵션메모2",
+            "옵션메모3",
+        ]
+    )
+    sheet.append(["B-1", "일반등급", "테스트", "상품", "블랙", 3, 0, 0, None, None, None])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
 class OrderExcelTests(unittest.TestCase):
+    def test_option_memo1_maps_to_received_qty_when_no_입고수량(self) -> None:
+        info = save_order_workbook("memo1-order.xlsx", _workbook_with_option_memo1_bytes())
+        detail = get_order_workbook(info["order_id"])
+        # 옵션메모1 is column index 8 (0-based)
+        self.assertEqual(detail["columns"].get("received_qty"), 8)
+        self.assertNotIn("option_memo1", detail["columns"])
+
+    def test_stale_index_repairs_received_qty_from_option_memo1(self) -> None:
+        """Indexes saved before the 옵션메모1 fallback still get a received_qty col."""
+        info = save_order_workbook("memo1-stale.xlsx", _workbook_with_option_memo1_bytes())
+        index_path = OrderIndexPath / f"{info['order_id']}.json"
+        import json
+
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+        data["columns"].pop("received_qty", None)
+        index_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        self.assertTrue(repair_received_qty_column_mapping(data))
+        self.assertEqual(data["columns"].get("received_qty"), 8)
+
+        detail = get_order_workbook(info["order_id"])
+        self.assertEqual(detail["columns"].get("received_qty"), 8)
+
     def test_save_preserves_original_bytes_and_reads_rows(self) -> None:
         payload = _sample_workbook_bytes()
         info = save_order_workbook("today-order.xlsx", payload)

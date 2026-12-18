@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell, { type AppSection } from "../components/AppShell";
 import ExceptionReviewView, { type ReviewQueueItem } from "../components/ExceptionReviewView";
 import OrderDeskWorkbench from "../components/OrderDeskWorkbench";
@@ -13,7 +13,26 @@ import {
   SuppliersView,
   VaultView,
 } from "../components/SecondaryViews";
-import { API_BASE, checkHealth, getApiBase, responseMessage } from "../lib/api";
+import {
+  API_BASE,
+  checkHealth,
+  fetchAgentStatus,
+  getApiBase,
+  getStoredAgentToken,
+  installAgentFetchAuthPatch,
+  isOperationsHost,
+  responseMessage,
+  restoreAgentSession,
+  setStoredAgentToken,
+} from "../lib/api";
+import {
+  resolveAgentPhase,
+  type AgentConnectionState,
+} from "../lib/agentConnection";
+import { fetchReleaseManifest } from "../lib/releases";
+
+/** After page open, treat health failures as "starting" for this long (autostart lag). */
+const AGENT_STARTING_WINDOW_MS = 90_000;
 
 type PdfDocument = {
   id: string;
@@ -75,6 +94,19 @@ export default function HomePage() {
   } | null>(null);
   const [sessionBootNotice, setSessionBootNotice] = useState("");
   const [apiBase, setApiBase] = useState(API_BASE);
+  const [connection, setConnection] = useState<AgentConnectionState>({
+    mode: "local",
+    healthOk: null,
+    agent: null,
+    paired: false,
+    helpKind: null,
+    phase: "checking",
+    latestVersion: null,
+  });
+  const connectionMetaRef = useRef({ startedAt: 0, sawHealthy: false });
+  useEffect(() => {
+    connectionMetaRef.current.startedAt = Date.now();
+  }, []);
 
   const refreshDocuments = useCallback(async () => {
     const base = getApiBase();
@@ -154,30 +186,127 @@ export default function HomePage() {
     }
   }, []);
 
-  useEffect(() => {
-    let alive = true;
+  const refreshConnection = useCallback(async () => {
+    const operations = isOperationsHost();
     const resolved = getApiBase();
     setApiBase(resolved);
+    installAgentFetchAuthPatch();
+
+    const manifest = operations ? await fetchReleaseManifest(4000) : null;
+    const latestVersion = manifest?.latestVersion || null;
+
+    const ok = resolved ? await checkHealth(2500) : false;
+    setHealthOk(ok);
+    if (ok) connectionMetaRef.current.sawHealthy = true;
+    const startedAt = connectionMetaRef.current.startedAt || Date.now();
+    if (!connectionMetaRef.current.startedAt) {
+      connectionMetaRef.current.startedAt = startedAt;
+    }
+    const agentStarting =
+      !ok &&
+      !connectionMetaRef.current.sawHealthy &&
+      Date.now() - startedAt < AGENT_STARTING_WINDOW_MS;
+
+    const agent = ok ? await fetchAgentStatus(2500) : null;
+    let paired = !operations ? true : false;
+    let helpKind: string | null = null;
+
+    if (operations && ok) {
+      if (!agent?.paired) {
+        setStoredAgentToken(null);
+        paired = false;
+        helpKind = "pairing_required";
+      } else {
+        let token = getStoredAgentToken();
+        if (!token) {
+          const restored = await restoreAgentSession();
+          if (restored.ok && restored.token) token = restored.token;
+        }
+        if (token) {
+          try {
+            const probe = await fetch(`${resolved}/api/pdfs`, {
+              signal: AbortSignal.timeout(4000),
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (probe.status === 401) {
+              setStoredAgentToken(null);
+              const restored = await restoreAgentSession();
+              if (restored.ok && restored.token) {
+                const retry = await fetch(`${resolved}/api/pdfs`, {
+                  signal: AbortSignal.timeout(4000),
+                  headers: { Authorization: `Bearer ${restored.token}` },
+                });
+                paired = retry.ok;
+                if (!paired) {
+                  setStoredAgentToken(null);
+                  helpKind = "token_revoked";
+                }
+              } else {
+                paired = false;
+                helpKind = restored.error === "token_revoked" ? "token_revoked" : "pairing_required";
+              }
+            } else if (probe.ok) {
+              paired = true;
+            } else {
+              paired = Boolean(agent?.paired);
+            }
+          } catch {
+            paired = Boolean(token) && Boolean(agent?.paired);
+          }
+        } else {
+          paired = false;
+          helpKind = "token_revoked";
+        }
+      }
+    }
+
+    if (operations && !ok) helpKind = agentStarting ? "agent_starting" : "agent_down";
+    else if (operations && ok && !paired && !helpKind) helpKind = "pairing_required";
+
+    const mode = operations ? "operations" : "local";
+    const effectivePaired = operations ? paired : ok;
+    const phase = resolveAgentPhase({
+      mode,
+      healthOk: resolved ? ok : false,
+      paired: effectivePaired,
+      agent,
+      latestVersion,
+      agentStarting,
+    });
+
+    setConnection({
+      mode,
+      healthOk: resolved ? ok : false,
+      agent,
+      paired: effectivePaired,
+      helpKind,
+      phase,
+      latestVersion,
+    });
+    return { ok, paired: effectivePaired, resolved, operations };
+  }, []);
+  useEffect(() => {
+    let alive = true;
 
     async function boot() {
-      if (!resolved) {
-        if (alive) {
-          setHealthOk(false);
-          setSessionBootNotice(
-            "클라우드 UI · API 미연결 — 화면만 열립니다. 입고/OCR은 PC에서 백엔드(:8000)와 함께 로컬로 쓰세요.",
-          );
-        }
+      const snap = await refreshConnection();
+      if (!alive) return;
+      if (!snap.resolved) {
+        setSessionBootNotice(
+          "API 주소를 확인할 수 없습니다. Local OCR Agent 설치·실행 후 다시 열어주세요.",
+        );
         return;
       }
-
-      const ok = await checkHealth(2500);
-      if (alive) setHealthOk(ok);
-      if (!ok) {
-        if (alive) {
-          setSessionBootNotice(
-            "백엔드 연결 안 됨 — 화면은 열립니다. PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
-          );
-        }
+      if (!snap.ok) {
+        setSessionBootNotice(
+          snap.operations
+            ? "Local Agent 기동 대기 중 — Windows 로그인 후 자동 실행됩니다. 잠시만 기다려 주세요."
+            : "백엔드 연결 안 됨 — PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
+        );
+        return;
+      }
+      if (snap.operations && !snap.paired) {
+        setSessionBootNotice("최초 페어링 필요 — PC에서 연결 코드를 생성한 뒤 상단에 한 번만 입력하세요.");
         return;
       }
 
@@ -188,18 +317,17 @@ export default function HomePage() {
         const timer = window.setTimeout(() => controller.abort(), 8000);
         let docsResponse: Response;
         try {
-          docsResponse = await fetch(`${resolved}/api/pdfs`, { signal: controller.signal });
+          docsResponse = await fetch(`${snap.resolved}/api/pdfs`, { signal: controller.signal });
         } finally {
           window.clearTimeout(timer);
         }
         if (!docsResponse.ok) throw new Error(await responseMessage(docsResponse));
         const docs = (await docsResponse.json()) as PdfDocument[];
-        // Always apply list/pipeline restore even under React Strict Mode remounts.
         setDocuments(docs);
         await refreshOcr();
         await refreshSessionInfo();
 
-        const ordersResponse = await fetch(`${resolved}/api/orders`, {
+        const ordersResponse = await fetch(`${snap.resolved}/api/orders`, {
           signal: AbortSignal.timeout(8000),
         });
         if (ordersResponse.ok) {
@@ -219,7 +347,7 @@ export default function HomePage() {
           }
         }
 
-        const latestResponse = await fetch(`${resolved}/api/receiving/pipelines/latest`, {
+        const latestResponse = await fetch(`${snap.resolved}/api/receiving/pipelines/latest`, {
           signal: AbortSignal.timeout(8000),
         });
         if (latestResponse.ok) {
@@ -254,7 +382,6 @@ export default function HomePage() {
           }
         }
       } catch {
-        // Keep shell usable even if backend is briefly down.
         if (alive) {
           setHealthOk(false);
           setSessionBootNotice(
@@ -264,16 +391,24 @@ export default function HomePage() {
       }
     }
     void boot();
-    const timer = window.setInterval(() => {
-      void checkHealth(2500).then((ok) => {
-        if (alive) setHealthOk(ok);
-      });
-    }, 10000);
+    // Adaptive polling: faster while disconnected, slower when healthy+paired.
+    let delayMs = 4000;
+    let timer: number | undefined;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        void refreshConnection().then((snap) => {
+          if (!alive) return;
+          delayMs = snap.ok && snap.paired ? 15000 : snap.ok ? 6000 : 4000;
+          schedule();
+        });
+      }, delayMs);
+    };
+    schedule();
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      if (timer) window.clearTimeout(timer);
     };
-  }, [refreshOcr, refreshSessionInfo]);
+  }, [refreshConnection, refreshOcr, refreshSessionInfo]);
 
   useEffect(() => {
     if (documents.length || pipeline || activeOrder) {
@@ -301,14 +436,19 @@ export default function HomePage() {
     };
   }
 
-  async function runOcr() {
+  async function runOcr(documentIds?: string[]) {
     if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
     setOcrBusy(true);
     try {
+      const body: { dpi: number; source: string; document_ids?: string[] } = {
+        dpi: 200,
+        source: "rendered",
+      };
+      if (documentIds?.length) body.document_ids = documentIds;
       const response = await fetch(`${apiBase}/api/ocr/batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dpi: 200, source: "rendered" }),
+        body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       const result = (await response.json()) as {
@@ -547,6 +687,16 @@ export default function HomePage() {
         onActiveOrderChange={setActiveOrder}
         sessionInfo={sessionInfo}
         sessionBootNotice={sessionBootNotice}
+        onClearWorkSession={async () => {
+          setDocuments([]);
+          setOcrStatus(null);
+          setPipeline(null);
+          setActiveOrder(null);
+          setReviewQueue([]);
+          setSessionBootNotice("이전 장끼·발주 작업을 지우고 새 작업으로 시작합니다");
+          // Refresh in parallel — do not serialize round-trips before upload continues.
+          await Promise.all([refreshDocuments(), refreshOcr(), refreshSessionInfo()]);
+        }}
         onOpenReview={(target, queue) => {
           const items = (queue && queue.length ? queue : [target]).filter(
             (item) => item.documentId,
@@ -577,7 +727,22 @@ export default function HomePage() {
   }
 
   return (
-    <AppShell section={section} onNavigate={navigate} healthOk={healthOk}>
+    <AppShell
+      section={section}
+      onNavigate={navigate}
+      healthOk={healthOk}
+      connection={connection}
+      onPaired={() => {
+        void refreshConnection().then((snap) => {
+          if (snap.ok && snap.paired) {
+            setSessionBootNotice("Local Agent 페어링 완료 · 작업을 시작할 수 있습니다.");
+            void refreshDocuments().catch(() => undefined);
+            void refreshOcr();
+            void refreshSessionInfo();
+          }
+        });
+      }}
+    >
       {content}
     </AppShell>
   );

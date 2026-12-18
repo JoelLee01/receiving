@@ -10,9 +10,9 @@ from typing import Any, Literal
 import cv2
 import numpy as np
 import pymupdf
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from .ocr import (
     OCRDPI,
@@ -92,6 +92,21 @@ from .receiving_export import (
 from .receiving_rules import apply_receiving_rules, load_receiving_run
 from .supplier_alias import delete_alias_entry, list_aliases, upsert_alias
 from .zip_ingest import ZipIngestError, extract_pdf_members
+from .agent_security import (
+    APP_VERSION as AGENT_APP_VERSION,
+    agent_status_payload,
+    bind_host,
+    bind_mode,
+    confirm_pairing,
+    cors_allow_origin_regex,
+    cors_allow_origins,
+    ensure_agent_store,
+    restore_session,
+    revoke_pairing,
+    start_pairing,
+)
+from .agent_middleware import AgentSecurityMiddleware
+from .pair_ui import PAIR_HTML
 
 BackendPath = Path(__file__).resolve().parents[1]
 StoragePath = BackendPath / "storage"
@@ -102,31 +117,23 @@ ResultsPath = StoragePath / "results" / "preprocessed"
 for storage_path in (OriginalsPath, ZipUploadsPath, RenderedPath, ResultsPath):
     storage_path.mkdir(parents=True, exist_ok=True)
 ensure_learning_store()
+ensure_agent_store()
 
 DPI = Literal[150, 200, 300, 400]
 
-app = FastAPI(title="Dongdaemun Receiving API", version="0.2.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:4000",
-        "http://127.0.0.1:4000",
-    ],
-    # Vercel frontends + same-LAN browsers (http://192.168.x.x:3000 → :8000).
-    allow_origin_regex=(
-        r"https://.*\.vercel\.app|"
-        r"https?://("
-        r"localhost|127\.0\.0\.1|"
-        r"(?:192\.168|10)\.\d{1,3}\.\d{1,3}|"
-        r"172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
-        r")(?::\d+)?"
-    ),
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type"],
-)
+app = FastAPI(title="Dongdaemun Receiving API", version=AGENT_APP_VERSION)
+# Inner auth first; CORS added last so it is the outermost layer (preflight).
+app.add_middleware(AgentSecurityMiddleware)
+_cors_kwargs: dict[str, Any] = {
+    "allow_origins": cors_allow_origins(),
+    "allow_credentials": False,
+    "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    "allow_headers": ["Content-Type", "Authorization"],
+}
+_cors_regex = cors_allow_origin_regex()
+if _cors_regex:
+    _cors_kwargs["allow_origin_regex"] = _cors_regex
+app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
 
 @app.on_event("startup")
@@ -642,6 +649,75 @@ def _validate_ocr_dpi(dpi: int) -> None:
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok"}
+
+
+class PairingConfirmBody(BaseModel):
+    code: str = Field(min_length=4, max_length=32)
+
+
+@app.get("/api/agent/status")
+def agent_status() -> dict[str, Any]:
+    ocr_ready: bool | None = None
+    ocr_device: str | None = None
+    try:
+        ocr_device = resolve_ocr_device()
+        # Warm cache may already be loaded from startup; treat device resolve as ready signal.
+        ocr_ready = True
+    except Exception:  # noqa: BLE001
+        ocr_ready = False
+    return agent_status_payload(ocr_ready=ocr_ready, ocr_device=ocr_device)
+
+
+@app.post("/api/agent/pairing/start")
+def agent_pairing_start() -> dict[str, Any]:
+    """Generate a one-time pairing code on this PC (local tools / local UI only)."""
+    result = start_pairing()
+    if not result.get("ok"):
+        raise HTTPException(
+            status_code=429 if result.get("error") == "rate_limited" else 400,
+            detail=result,
+        )
+    return result
+
+
+@app.post("/api/agent/pairing/confirm")
+def agent_pairing_confirm(body: PairingConfirmBody) -> dict[str, Any]:
+    result = confirm_pairing(body.code)
+    if not result.get("ok"):
+        status = 429 if result.get("error") == "rate_limited" else 400
+        raise HTTPException(status_code=status, detail=result)
+    return result
+
+
+@app.post("/api/agent/pairing/revoke")
+def agent_pairing_revoke() -> dict[str, Any]:
+    return revoke_pairing()
+
+
+@app.post("/api/agent/session/restore")
+def agent_session_restore(request: Request) -> dict[str, Any]:
+    """Return PC-stored bearer for Vercel when already paired (Credential Manager).
+
+    Requires Origin=operations and loopback Host. Token plaintext is never logged.
+    """
+    result = restore_session(
+        origin=request.headers.get("origin"),
+        host=request.headers.get("host"),
+    )
+    if not result.get("ok"):
+        err = result.get("error")
+        if err == "rate_limited":
+            raise HTTPException(status_code=429, detail=result)
+        if err == "forbidden":
+            raise HTTPException(status_code=403, detail=result)
+        raise HTTPException(status_code=401, detail=result)
+    return result
+
+
+@app.get("/agent/pair", response_class=HTMLResponse)
+def agent_pair_page() -> HTMLResponse:
+    """Desktop shortcut target: show pairing code without using a terminal."""
+    return HTMLResponse(content=PAIR_HTML)
 
 
 @app.post("/api/orders", response_model=OrderUploadInfo)

@@ -1,7 +1,9 @@
 ﻿#Requires -Version 5.1
 param(
   [switch]$NoBrowser,
-  [switch]$ApiOnly
+  [switch]$ApiOnly,
+  [ValidateSet("local", "lan")]
+  [string]$BindMode = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -21,7 +23,17 @@ $BundledNode = Join-Path $Vendor "node\node.exe"
 $VenvPython = Join-Path $Backend ".venv\Scripts\python.exe"
 $RootVenvPython = Join-Path $Root ".venv\Scripts\python.exe"
 $StandaloneServer = Join-Path $Frontend ".next\standalone\server.js"
-$BindHost = "0.0.0.0"
+# Install/Vercel agent default: loopback only. Pass -BindMode lan for same-Wi-Fi.
+if (-not $BindMode) {
+  if ($env:SAIP_BIND_MODE -and $env:SAIP_BIND_MODE.Trim()) {
+    $BindMode = $env:SAIP_BIND_MODE.Trim().ToLowerInvariant()
+  } else {
+    $BindMode = "local"
+  }
+}
+if ($BindMode -ne "lan") { $BindMode = "local" }
+$env:SAIP_BIND_MODE = $BindMode
+$BindHost = if ($BindMode -eq "lan") { "0.0.0.0" } else { "127.0.0.1" }
 $ApiUrl = "http://127.0.0.1:8000"
 $UiUrl = "http://127.0.0.1:3000"
 $HealthUrl = "$ApiUrl/health"
@@ -143,7 +155,8 @@ function Get-ListeningPid([int]$Port) {
 }
 
 function Ensure-NotDuplicate([string]$PidFile, [string]$MetaFile, [string]$HealthCheckUrl, [int]$Port, [string]$Label) {
-  # Prefer live health: avoids restarting when the recorded parent pid exited but service remains.
+  # Only skip when the service actually answers. A leftover pid without /health
+  # (or without a listening port) must be killed and restarted — otherwise UI never starts.
   if ($HealthCheckUrl -and (Test-HttpOk -Url $HealthCheckUrl)) {
     $listenPid = Get-ListeningPid -Port $Port
     if ($listenPid) {
@@ -157,14 +170,24 @@ function Ensure-NotDuplicate([string]$PidFile, [string]$MetaFile, [string]$Healt
   }
 
   $existing = Read-PidFile -Path $PidFile
-  if ($null -eq $existing) { return $false }
-  if (-not (Test-PidAlive -ProcessId $existing)) {
-    Write-Info "Stale $Label pid $existing removed"
+  if ($null -ne $existing) {
+    if (Test-PidAlive -ProcessId $existing) {
+      Write-Info "$Label pid $existing is up but not healthy — stopping before restart"
+      try { & taskkill.exe /PID $existing /T /F | Out-Null } catch { }
+      Start-Sleep -Milliseconds 500
+    } else {
+      Write-Info "Stale $Label pid $existing removed"
+    }
     Remove-Item -Force -ErrorAction SilentlyContinue $PidFile, $MetaFile
-    return $false
   }
-  Write-Info "$Label process already alive (pid $existing) — skip start"
-  return $true
+
+  $listenPid = Get-ListeningPid -Port $Port
+  if ($listenPid) {
+    Write-Info "$Label port $Port still held by pid $listenPid — stopping before restart"
+    try { & taskkill.exe /PID $listenPid /T /F | Out-Null } catch { }
+    Start-Sleep -Milliseconds 500
+  }
+  return $false
 }
 
 if (-not $Python -or -not (Test-Path $Python)) {
@@ -183,6 +206,7 @@ if (-not $env:PADDLEOCR_DEVICE) { $env:PADDLEOCR_DEVICE = "auto" }
 $env:NEXT_PUBLIC_API_URL = $ApiUrl
 $StoragePath = Join-Path $Backend "storage"
 Write-Info "Root: $Root"
+Write-Info "Bind mode: $BindMode ($BindHost)"
 Write-Info "User data (preserved on update): $StoragePath"
 
 # --- Backend ---
@@ -236,8 +260,25 @@ if (-not $uiAlready) {
   $uiErr = Join-Path $LogDir "ui.err.log"
 
   if (Test-Path $StandaloneServer) {
+    $standaloneStatic = Join-Path $Frontend ".next\standalone\.next\static"
+    if (-not (Test-Path $standaloneStatic)) {
+      Write-Info "Standalone static assets missing — running prepare-standalone"
+      Push-Location $Frontend
+      try {
+        & $NodeExe "scripts\prepare-standalone.mjs"
+        if ($LASTEXITCODE -ne 0) { throw "prepare-standalone failed" }
+      } finally {
+        Pop-Location
+      }
+    }
+    if (-not (Test-Path $standaloneStatic)) {
+      Write-Err "CSS/static still missing under .next\standalone\.next\static"
+      Write-Err "frontend에서 npm run build 후 다시 start.bat 실행하세요."
+      exit 1
+    }
     Write-Info "Starting Next.js standalone on ${BindHost}:3000 (LAN reachable)"
     $env:HOSTNAME = $BindHost
+    $env:HOST = $BindHost
     $uiProc = Start-Process `
       -FilePath $NodeExe `
       -ArgumentList "`"$StandaloneServer`"" `
@@ -249,7 +290,7 @@ if (-not $uiAlready) {
     $uiCmd = "$NodeExe $StandaloneServer"
   } else {
     Write-Err "Frontend standalone missing: $StandaloneServer"
-    Write-Err "배포 패키지가 완전한지 확인하세요. (API만 필요하면 -ApiOnly)"
+    Write-Err "frontend에서 npm run build 후 다시 start.bat 실행하세요. (API만 필요하면 -ApiOnly)"
     exit 1
   }
 
@@ -272,15 +313,18 @@ if ($uiListenPid) {
   Write-Info "UI listening pid $uiListenPid"
 }
 
+$openUrl = if ($BindMode -eq "lan" -and $LanUiUrl) { $LanUiUrl } else { $UiUrl }
 if (-not $NoBrowser) {
-  Write-Info "Opening browser $UiUrl"
-  Start-Process $UiUrl
+  Write-Info "Opening browser $openUrl"
+  Start-Process $openUrl
 }
 Write-Host ""
-Write-Host "Running: API $ApiUrl  |  UI $UiUrl"
-if ($LanUiUrl) {
-  Write-Host "Same Wi-Fi other PC: $LanUiUrl"
-  Write-Host "  (API from that page uses $LanApiUrl automatically)"
+Write-Host "Running: API $ApiUrl  |  UI $UiUrl  |  mode=$BindMode"
+if ($BindMode -eq "lan" -and $LanUiUrl) {
+  Write-Host "Same Wi-Fi: $LanUiUrl"
+  Write-Host "  (다른 PC도 이 주소 / API는 $LanApiUrl)"
+} else {
+  Write-Host "Vercel: https://ocr-receiving.vercel.app  (연결 코드: packaging\show-pairing-code.ps1)"
 }
 Write-Host "Stop with: packaging\stop.bat"
 exit 0

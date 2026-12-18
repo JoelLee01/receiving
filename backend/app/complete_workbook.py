@@ -23,6 +23,23 @@ def _final_missing_qty(order_qty: int, existing_missing_qty: int, received_qty: 
     return max(int(order_qty) + int(existing_missing_qty) - int(received_qty), 0)
 
 
+def _discover_received_qty_col(sheet: Any, header_row: int) -> int | None:
+    """0-based column index for 입고수량 or fallback 옵션메모1 on the live sheet."""
+    from .order_excel import ORDER_FIELD_ALIASES, RECEIVED_QTY_FALLBACK_ALIASES, _normalize_header
+
+    received_labels = {_normalize_header(a) for a in ORDER_FIELD_ALIASES["received_qty"]}
+    fallback_labels = {_normalize_header(a) for a in RECEIVED_QTY_FALLBACK_ALIASES}
+    max_col = int(sheet.max_column or 0)
+    fallback_idx: int | None = None
+    for col in range(1, max_col + 1):
+        label = _normalize_header(sheet.cell(row=header_row, column=col).value)
+        if label in received_labels:
+            return col - 1
+        if fallback_idx is None and label in fallback_labels:
+            fallback_idx = col - 1
+    return fallback_idx
+
+
 def _original_path(order_id: str) -> Path:
     order = get_order_workbook(order_id)
     relative = order.get("original_path")
@@ -100,14 +117,26 @@ def write_complete_workbook_from_order(
     workbook = load_workbook(destination, keep_vba=source.suffix.lower() == ".xlsm")
     sheet_name = order.get("sheet_name") or workbook.sheetnames[0]
     sheet = workbook[sheet_name] if sheet_name in workbook.sheetnames else workbook.active
-    columns = order.get("columns") or {}
+    columns = dict(order.get("columns") or {})
     order_col = columns.get("order_qty")
     received_col = columns.get("received_qty")
     missing_col = columns.get("missing_qty")
     exchange_col = columns.get("exchange_qty")
+    header_row = int(order.get("header_row") or 1)
+
+    # Stale index without received_qty: discover 옵션메모1/입고수량 on the copied sheet.
+    if received_col is None:
+        received_col = _discover_received_qty_col(sheet, header_row)
+        if received_col is not None:
+            columns["received_qty"] = received_col
+            order["columns"] = columns
 
     store = load_worksheet_store(order_id)
     overlay_meta = _apply_worksheet_overlay(sheet=sheet, order=order, order_id=order_id)
+
+    # Upload sheets often label this column 옵션메모1; download must show 입고수량.
+    if received_col is not None:
+        sheet.cell(row=header_row, column=int(received_col) + 1, value="입고수량")
     cancelled = (store.get("cancelled") or {})
     desk_edits = store.get("edits") or {}
     zero_keys = misong_zero_supplier_keys(store)
@@ -234,6 +263,10 @@ def write_complete_workbook_from_order(
         cell_edits = desk_edits.get(str(excel_row)) or {}
         if not isinstance(cell_edits, dict):
             cell_edits = {}
+        # Desk 발주수량 (장끼 없는 행 → 0) must land on 완료엑셀 even if overlay raced.
+        if order_col is not None and "order_qty" in cell_edits:
+            sheet.cell(row=excel_row, column=int(order_col) + 1, value=cell_edits.get("order_qty"))
+            updated += 1
         if received_col is not None:
             if "received_qty" in cell_edits:
                 # Desk manual receive qty wins over pipeline aggregate.

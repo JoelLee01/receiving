@@ -139,7 +139,7 @@ type Props = {
   ocrStatus: OcrStatusResponse | null;
   onRefreshOcr: () => Promise<void>;
   onUploadPdfs: (files: File[]) => Promise<UploadResult | void>;
-  onRunOcr: () => Promise<OcrBatchResult | void>;
+  onRunOcr: (documentIds?: string[]) => Promise<OcrBatchResult | void>;
   onRetryOcr: (documentId: string) => Promise<void>;
   ocrBusy: boolean;
   pipeline: PipelineResult | null;
@@ -151,6 +151,8 @@ type Props = {
     queue?: Array<{ documentId: string; filename: string; rowId?: string }>,
   ) => void;
   onOpenTestReset?: () => void;
+  /** Clear UI work state after backend test-reset (documents/order/pipeline). */
+  onClearWorkSession?: () => Promise<void> | void;
   sessionInfo?: {
     mode: string;
     active: boolean;
@@ -195,6 +197,7 @@ export default function ReceivingWorkbench({
   onActiveOrderChange,
   onOpenReview: _onOpenReview,
   onOpenTestReset,
+  onClearWorkSession,
   sessionInfo: _sessionInfo,
   sessionBootNotice: _sessionBootNotice,
 }: Props) {
@@ -251,8 +254,29 @@ export default function ReceivingWorkbench({
     return any ? total : null;
   }, [ocrStatus]);
 
-  async function processPdfFiles(files: File[]): Promise<string[]> {
-    if (!files.length) return documents.map((doc) => doc.id);
+  async function beginFreshWorkSession() {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
+    // First upload of a clean desk — skip expensive disk wipe.
+    const hasPriorWork = documents.length > 0 || Boolean(activeOrder) || Boolean(pipeline);
+    if (!hasPriorWork) {
+      await onClearWorkSession?.();
+      return;
+    }
+    setNotice("이전 장끼·발주 작업을 지우고 새 작업으로 시작합니다…");
+    const response = await fetch(`${apiBase}/api/system/test-reset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (!response.ok) throw new Error(await responseMessage(response));
+    await onClearWorkSession?.();
+  }
+
+  async function processPdfFiles(
+    files: File[],
+    options?: { skipReset?: boolean },
+  ): Promise<string[]> {
+    if (!files.length) return [];
     setError("");
     setNotice("");
     const rejected = files.filter((file) => !isPdfOrZip(file));
@@ -270,10 +294,10 @@ export default function ReceivingWorkbench({
         skippedDuplicate: 0,
       });
       setNotice("업로드할 새 파일이 없습니다.");
-      return documents.map((doc) => doc.id);
+      return [];
     }
 
-    setBusy("pdf-upload");
+    setBusy("session-reset");
     setPdfProgress({
       phase: "upload",
       selected: files.length,
@@ -282,8 +306,13 @@ export default function ReceivingWorkbench({
       skippedDuplicate: 0,
     });
     try {
+      if (!options?.skipReset) {
+        await beginFreshWorkSession();
+      }
+      setBusy("pdf-upload");
       const result = (await onUploadPdfs(candidates)) || { files: [], errors: [], duplicates: [] };
       const skippedDuplicate = result.duplicates?.length || 0;
+      const newIds = result.files.map((doc) => doc.id);
       setPdfProgress((current) => ({
         ...current,
         phase: result.files.length ? "ocr" : "done",
@@ -291,21 +320,18 @@ export default function ReceivingWorkbench({
         uploadFailed: result.errors.length,
         skippedDuplicate,
       }));
-      const mergedIds = Array.from(
-        new Set([...documents.map((doc) => doc.id), ...result.files.map((doc) => doc.id)]),
-      );
       if (!result.files.length) {
         setNotice(
           skippedDuplicate
-            ? `중복 ${skippedDuplicate}건 건너뜀 (동일 내용 · 기존 파일 유지)`
+            ? `중복 ${skippedDuplicate}건 건너뜀 (동일 내용 · 기존 파일 없음)`
             : result.errors.length
               ? `업로드 실패 ${result.errors.length}건`
               : "업로드할 새 파일이 없습니다.",
         );
-        return mergedIds;
+        return newIds;
       }
       setBusy("pdf-ocr");
-      const ocr = await onRunOcr();
+      const ocr = await onRunOcr(newIds);
       setPdfProgress((current) => ({
         ...current,
         phase: "done",
@@ -314,13 +340,13 @@ export default function ReceivingWorkbench({
       }));
       const dupNote = skippedDuplicate ? ` · 중복생략 ${skippedDuplicate}` : "";
       setNotice(
-        `장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
+        `새 작업 · 장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
       );
-      return mergedIds;
+      return newIds;
     } catch (processError) {
       setError(processError instanceof Error ? processError.message : "장끼 처리 실패");
       setPdfProgress((current) => ({ ...current, phase: "done" }));
-      return documents.map((doc) => doc.id);
+      return [];
     } finally {
       setBusy(null);
     }
@@ -338,7 +364,9 @@ export default function ReceivingWorkbench({
     setError("");
     setNotice(`발주 '${order.filename}' · 장끼 연결·입고 계산 중…`);
     try {
-      const ids = documentIds?.length ? documentIds : documents.map((doc) => doc.id);
+      // Explicit list from a fresh upload; otherwise current workbench documents (re-run).
+      const ids =
+        documentIds !== undefined ? documentIds : documents.map((doc) => doc.id);
       const response = await fetch(`${apiBase}/api/receiving/auto-run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -361,22 +389,30 @@ export default function ReceivingWorkbench({
     }
   }
 
-  async function processOrderFile(file: File, documentIds?: string[]) {
+  async function processOrderFile(
+    file: File,
+    documentIds?: string[],
+    options?: { skipReset?: boolean },
+  ) {
     if (!isSupportedOrderExcel(file)) {
       setError("발주 파일은 .xlsx / .xlsm 만 지원합니다. 원본은 수정되지 않습니다.");
       return;
     }
-    setBusy("order-pipeline");
+    setBusy("session-reset");
     setError("");
     setNotice("");
     try {
+      if (!options?.skipReset) {
+        await beginFreshWorkSession();
+      }
+      setBusy("order-pipeline");
       const formData = new FormData();
       formData.append("file", file);
       const upload = await fetch(`${apiBase}/api/orders`, { method: "POST", body: formData });
       if (!upload.ok) throw new Error(await responseMessage(upload));
       const order = (await upload.json()) as { order_id: string; filename: string; row_count: number };
       onActiveOrderChange(order);
-      await runPipelineForOrder(order, documentIds);
+      await runPipelineForOrder(order, documentIds ?? []);
     } catch (pipelineError) {
       setError(pipelineError instanceof Error ? pipelineError.message : "자동 입고 처리 실패");
       setBusy(null);
@@ -392,12 +428,20 @@ export default function ReceivingWorkbench({
       setNotice("업로드할 PDF/ZIP 또는 발주 엑셀이 없습니다.");
       return;
     }
-    let docIds = documents.map((doc) => doc.id);
+    try {
+      setBusy("session-reset");
+      await beginFreshWorkSession();
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : "이전 작업 초기화 실패");
+      setBusy(null);
+      return;
+    }
+    let docIds: string[] = [];
     if (pdfs.length) {
-      docIds = await processPdfFiles(pdfs);
+      docIds = await processPdfFiles(pdfs, { skipReset: true });
     }
     if (orders.length) {
-      await processOrderFile(orders[0], docIds);
+      await processOrderFile(orders[0], docIds, { skipReset: true });
       if (orders.length > 1) {
         setNotice((prev) => `${prev ? `${prev} · ` : ""}발주 엑셀은 첫 파일만 사용 (${orders[0].name})`);
       }
@@ -499,13 +543,34 @@ export default function ReceivingWorkbench({
   const reviewNeeded =
     deskLive?.reviewNeeded ?? (summary != null ? ocrExceptions.length : undefined);
   const linkedDisplay = deskLive?.linked ?? linkedRows;
-  const workComplete =
-    summary != null &&
-    usableRows > 0 &&
-    (unlinkedRows ?? 0) === 0 &&
-    (reviewNeeded ?? 0) === 0 &&
-    matchReviewRows === 0 &&
-    ocrExceptions.length === 0;
+  async function resetWorkNow() {
+    if (busy || ocrBusy) return;
+    setBusy("session-reset");
+    setError("");
+    setNotice("작업 데이터를 초기화하는 중…");
+    try {
+      const response = await fetch(`${apiBase}/api/system/test-reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      if (!response.ok) throw new Error(await responseMessage(response));
+      await onClearWorkSession?.();
+      setPdfProgress({
+        phase: "idle",
+        selected: 0,
+        uploaded: 0,
+        uploadFailed: 0,
+        skippedDuplicate: 0,
+      });
+      setShowDownloads(false);
+      setNotice("초기화 완료");
+    } catch (resetError) {
+      setError(resetError instanceof Error ? resetError.message : "초기화 실패");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   const kpi = [
     {
@@ -535,7 +600,7 @@ export default function ReceivingWorkbench({
     {
       label: "발주 옵션 미연결",
       value: unlinkedRows,
-      hint: workComplete ? "연결 완료" : "usable 중 unmatched",
+      hint: "usable 중 unmatched",
       tone: "amber",
     },
     {
@@ -558,38 +623,59 @@ export default function ReceivingWorkbench({
     },
     {
       label: "교환 처리",
-      value: summary?.exchange_count,
-      hint: "교환차감 건수",
-      tone: "gray",
+      // Same count as the orange 교환 처리 strip (desk_status === 교환).
+      value: deskLive?.exchangeProcess ?? summary?.exchange_count,
+      hint: "장끼 음수·교환차감 행",
+      tone: "red",
     },
   ];
 
-  const uploading = busy === "pdf-upload" || busy === "pdf-ocr" || busy === "order-pipeline";
+  const uploading =
+    busy === "session-reset" ||
+    busy === "pdf-upload" ||
+    busy === "pdf-ocr" ||
+    busy === "order-pipeline" ||
+    ocrBusy;
+  const busyLabel =
+    busy === "session-reset"
+      ? "이전 작업 정리 중…"
+      : busy === "pdf-upload"
+        ? "장끼 업로드 중…"
+        : busy === "pdf-ocr" || ocrBusy
+          ? "OCR 인식 중…"
+          : busy === "order-pipeline"
+            ? "발주 매칭·입고 계산 중…"
+            : busy
+              ? "처리 중…"
+              : "";
 
   return (
     <section className="wb" aria-label="입고 작업대">
-      <header className="wb-header">
-        <div className="wb-crumb">
-          <span aria-hidden="true">⌂</span>
-          <span>입고 작업대</span>
+      {uploading ? (
+        <div className="wb-loading-overlay" role="status" aria-live="polite" aria-busy="true">
+          <div className="wb-loading-card">
+            <div className="wb-spinner" aria-hidden="true" />
+            <strong>{busyLabel || "처리 중…"}</strong>
+            <span>완료될 때까지 이 창을 유지하세요</span>
+          </div>
         </div>
-        <time className="wb-date">{today || "—"}</time>
+      ) : null}
+      <header className="wb-header is-compact-tools">
         <div className="wb-header-row">
-          <h1>오늘의 사입 입고</h1>
           <button
             type="button"
             className="wb-danger-btn"
-            onClick={() => onOpenTestReset?.()}
-            title="설정에서 테스트 데이터를 초기화합니다"
+            onClick={() => void resetWorkNow()}
+            disabled={busy !== null || ocrBusy}
+            title="장끼·발주·파이프라인 작업 데이터를 바로 초기화합니다 (학습 데이터는 유지)"
           >
-            테스트 데이터 초기화
+            초기화
           </button>
         </div>
-        <p>장끼·발주를 올리면 OCR·매칭·작업대 수정까지 이 화면에서 끝냅니다.</p>
       </header>
 
       <div
-        className={`wb-dropzone is-mixed is-compact ${dragOver === "mixed" ? "is-dragover" : ""} ${busy ? "is-busy" : ""}`}
+        className={`wb-dropzone is-mixed is-compact is-centered ${dragOver === "mixed" ? "is-dragover" : ""} ${busy ? "is-busy" : ""}`}
         onDragEnter={(event) => {
           event.preventDefault();
           setDragOver("mixed");
@@ -600,11 +686,12 @@ export default function ReceivingWorkbench({
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => handleDrop("mixed", event)}
       >
-        <div className="wb-drop-icon is-blue" aria-hidden="true">
-          ☁
+        <div className="wb-drop-main">
+          <div className="wb-drop-icon is-blue" aria-hidden="true">
+            ☁
+          </div>
+          <strong>장끼 ZIP/PDF · 발주 엑셀 끌어다 놓기</strong>
         </div>
-        <strong>장끼 ZIP/PDF + 발주 엑셀을 함께 끌어다 놓으세요</strong>
-        <p>파일 종류를 자동 인식합니다 · ZIP·PDF는 OCR, 엑셀은 발주 매칭</p>
         <div className="wb-drop-actions">
           <button
             type="button"
@@ -631,10 +718,6 @@ export default function ReceivingWorkbench({
             결과 파일 다운로드
           </button>
         </div>
-        <p className="wb-hint" style={{ marginTop: "0.5rem" }}>
-          미송확인 거래처(발주 있음·장끼 없음)는 아래 작업대 상단의{" "}
-          <strong>미송확인 거래처</strong> 버튼·노란 띠에서 열고 복사할 수 있습니다.
-        </p>
         <input
           accept="application/pdf,.pdf,application/zip,.zip,.xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           hidden
@@ -658,12 +741,14 @@ export default function ReceivingWorkbench({
           ref={orderInput}
           type="file"
         />
-        {pdfProgress.phase !== "idle" ? (
-          <div className="wb-progress" aria-live="polite">
-            {pdfProgress.phase === "upload" && "업로드 중…"}
-            {pdfProgress.phase === "ocr" && "OCR 처리 중…"}
-            {pdfProgress.phase === "done" &&
-              `완료 · 업로드 ${pdfProgress.uploaded} · OCR 성공 ${pdfProgress.ocrSuccess ?? "—"} · 실패 ${pdfProgress.ocrFailed ?? "—"}`}
+        {pdfProgress.phase === "done" ? (
+          <div
+            className={`wb-progress ${(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0 ? "is-fail" : "is-ok"}`}
+            aria-live="polite"
+          >
+            {(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0
+              ? `실패 · 업로드 실패 ${pdfProgress.uploadFailed} · OCR 실패 ${pdfProgress.ocrFailed ?? 0}`
+              : `성공 · 업로드 ${pdfProgress.uploaded} · OCR ${pdfProgress.ocrSuccess ?? "—"}`}
           </div>
         ) : null}
         {activeOrder ? (
@@ -675,8 +760,9 @@ export default function ReceivingWorkbench({
               style={{ marginLeft: "0.75rem" }}
               disabled={busy !== null || ocrBusy || documents.length === 0}
               onClick={() => void runPipelineForOrder(activeOrder)}
+              title="현재 장끼 OCR과 발주를 다시 연결합니다"
             >
-              파이프라인 재생성
+              다시 매칭
             </button>
           </div>
         ) : null}
@@ -706,21 +792,13 @@ export default function ReceivingWorkbench({
         ) : null}
       </div>
 
-      {uploading ? <p className="wb-inline-status">처리 중 — 화면을 막지 않습니다.</p> : null}
+      {uploading ? <p className="wb-inline-status">{busyLabel || "처리 중…"}</p> : null}
       {error ? (
         <p className="wb-alert is-error" role="alert">
           {error}
         </p>
       ) : null}
-      {notice ? <p className="wb-alert is-info">{notice}</p> : null}
-
-      {summary ? (
-        <p className={`wb-alert ${workComplete ? "is-info" : "is-error"}`} role="status">
-          {workComplete
-            ? `작업 완료 · 유효 ${usableRows}행 · 발주 연결 ${linkedRows}건`
-            : `작업 미완료 · 후보 ${candidateRows} · 유효 ${usableRows} · 연결 ${linkedDisplay} · 미연결 ${unlinkedRows ?? "—"} · 검수 ${reviewNeeded ?? "—"}`}
-        </p>
-      ) : null}
+      {notice && !uploading ? <p className="wb-alert is-info">{notice}</p> : null}
 
       <div className="wb-kpi-grid" aria-label="장끼 중심 현황">
         {kpi.map((item) => (

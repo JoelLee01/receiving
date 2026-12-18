@@ -12,7 +12,7 @@ $OutRoot = Join-Path $Root "dist"
 $Cache = Join-Path $OutRoot "cache"
 $StageName = "DongdaemunReceiving"
 $Stage = Join-Path $OutRoot $StageName
-$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.0" }
+$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.1" }
 $ZipPath = Join-Path $OutRoot ("DongdaemunReceiving-offline-portable-win-x64-v{0}.zip" -f $Version)
 $SkipFrontendBuild = ($env:SKIP_FRONTEND_BUILD -eq "1")
 
@@ -56,6 +56,9 @@ $StagePackaging = Join-Path $Stage "packaging"
 New-Item -ItemType Directory -Force -Path (Join-Path $StagePackaging "runtime") | Out-Null
 @(
   "start.bat","stop.bat","start.ps1","stop.ps1",
+  "show-pairing-code.bat","show-pairing-code.ps1",
+  "install-autostart.bat","install-autostart.ps1",
+  "uninstall-autostart.bat","uninstall-autostart.ps1",
   "create-desktop-shortcut.ps1","install.ps1",
   "PACKAGING.md","INSTALL-CHECKLIST.md","OFFLINE-ZIP-LAYOUT.md","README-설치.txt"
 ) | ForEach-Object {
@@ -66,9 +69,26 @@ Copy-Item (Join-Path $PackagingDir "runtime\.gitignore") (Join-Path $StagePackag
 
 $StageBackend = Join-Path $Stage "backend"
 New-Item -ItemType Directory -Force -Path $StageBackend | Out-Null
-Copy-Item (Join-Path $Root "backend\app") (Join-Path $StageBackend "app") -Recurse
+$RepoApp = Join-Path $Root "backend\app"
+$StageApp = Join-Path $StageBackend "app"
+# Fresh copy of ALL app modules (never leave stale .py from a previous stage).
+if (Test-Path $StageApp) { Remove-Item $StageApp -Recurse -Force }
+Copy-Item $RepoApp $StageApp -Recurse
 Copy-Item (Join-Path $Root "backend\requirements.txt") $StageBackend
 Copy-Item (Join-Path $Root "backend\requirements-cpu.txt") $StageBackend
+
+# Hard-fail if staged app is incomplete or out of date vs repo (prevents Setup ImportError).
+$verifyApp = Join-Path $PackagingDir "verify-staged-backend-app.ps1"
+if (Test-Path $verifyApp) {
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verifyApp -RepoApp $RepoApp -StagedApp $StageApp
+  if ($LASTEXITCODE -ne 0) { throw "Staged backend/app verification failed" }
+} else {
+  $repoPy = @(Get-ChildItem $RepoApp -Filter *.py -File).Count
+  $stagePy = @(Get-ChildItem $StageApp -Filter *.py -File).Count
+  if ($repoPy -ne $stagePy -or $stagePy -lt 1) {
+    throw "Staged backend/app mismatch: repo=$repoPy staged=$stagePy"
+  }
+}
 $StorageDirs = @(
   "storage\originals","storage\uploads\zips","storage\temporary\rendered",
   "storage\results\preprocessed","storage\results\ocr","storage\results\ocr-status",
@@ -183,7 +203,8 @@ vendor\python 과 vendor\node 를 포함합니다. 시스템 Python/Node는 변�
 - Python 패키지: vendor\wheels + vendor\python 에 설치됨
 - OCR 모델: vendor\paddlex-models → 사용자 .paddlex 로 복사
 "@
-Set-Content -Path (Join-Path $Stage "README-설치.txt") -Value $Readme -Encoding UTF8
+# ASCII filename only — Korean filenames have produced illegal '?' zip entries on some toolchains.
+Set-Content -Path (Join-Path $Stage "README-install.txt") -Value $Readme -Encoding UTF8
 
 Write-Info "Compressing $ZipPath (tar - much faster than Compress-Archive for 1GB+)"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
@@ -197,6 +218,13 @@ try {
 if (-not (Test-Path $ZipPath) -or ((Get-Item $ZipPath).Length -lt 1MB)) {
   throw "ZIP creation failed or file too small: $ZipPath"
 }
+
+$verifyZip = Join-Path $PackagingDir "verify-portable-app-modules.ps1"
+if (Test-Path $verifyZip) {
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verifyZip -ZipPath $ZipPath -RepoApp $RepoApp
+  if ($LASTEXITCODE -ne 0) { throw "ZIP backend/app module verification failed" }
+}
+
 $size = (Get-Item $ZipPath).Length
 Write-Info ("ZIP ready: {0} ({1:N1} MB)" -f $ZipPath, ($size / 1MB))
 Write-Output $ZipPath

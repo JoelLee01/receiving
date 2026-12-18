@@ -48,10 +48,13 @@ ORDER_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "order_qty": ("발주수량", "발주"),
     "missing_qty": ("미송", "미송수량"),
     "exchange_qty": ("교환", "교환수량"),
+    # Prefer real 입고수량; 옵션메모1 is the unused Sellmate column we fill on download.
     "received_qty": ("입고수량", "입고"),
     "option_memo2": ("옵션메모2",),
     "option_memo3": ("옵션메모3", "옵션메모"),
 }
+# When the order sheet has no 입고수량 column, reuse unused 옵션메모1 for receive qty.
+RECEIVED_QTY_FALLBACK_ALIASES: tuple[str, ...] = ("옵션메모1",)
 
 # Display order matching the real 완료1215.xlsx header row.
 ORDER_COLUMN_KEYS: tuple[str, ...] = (
@@ -157,11 +160,88 @@ def get_order_workbook(order_id: str) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError("발주 엑셀을 찾을 수 없습니다.")
     data = json.loads(path.read_text(encoding="utf-8"))
+    # Old uploads (pre-옵션메모1 fallback) lack received_qty — repair from original header.
+    if repair_received_qty_column_mapping(data):
+        temporary_index = path.with_suffix(".json.tmp")
+        temporary_index.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary_index.replace(path)
     # 이미 저장된 인덱스에도 예외 거래처 강제 0을 메모리에서 적용.
     for row in data.get("rows") or []:
         if isinstance(row, dict):
             apply_misong_force_zero_qty(row)
     return data
+
+
+def repair_received_qty_column_mapping(data: dict[str, Any]) -> bool:
+    """If index has no received_qty col, map 옵션메모1 / 입고수량 from the original sheet.
+
+    Returns True when columns were updated (caller may persist).
+    """
+    columns = data.get("columns")
+    if not isinstance(columns, dict):
+        return False
+    if columns.get("received_qty") is not None:
+        return False
+
+    header_values = _header_values_from_order_record(data)
+    if not header_values:
+        return False
+
+    fallback_labels = {_normalize_header(alias) for alias in RECEIVED_QTY_FALLBACK_ALIASES}
+    received_labels = {_normalize_header(alias) for alias in ORDER_FIELD_ALIASES["received_qty"]}
+    chosen: int | None = None
+    for column_index, cell in enumerate(header_values):
+        label = _normalize_header(cell)
+        if label in received_labels:
+            chosen = column_index
+            break
+    if chosen is None:
+        for column_index, cell in enumerate(header_values):
+            if _normalize_header(cell) in fallback_labels:
+                chosen = column_index
+                break
+    if chosen is None:
+        return False
+    columns["received_qty"] = chosen
+    data["columns"] = columns
+    return True
+
+
+def _header_values_from_order_record(data: dict[str, Any]) -> tuple[Any, ...] | None:
+    relative = data.get("original_path")
+    path: Path | None = None
+    if relative:
+        candidate = BackendPath / str(relative)
+        if candidate.is_file():
+            path = candidate
+    if path is None:
+        order_id = data.get("order_id")
+        if order_id:
+            matches = list(OrderOriginalsPath.glob(f"{order_id}__*.xlsx")) + list(
+                OrderOriginalsPath.glob(f"{order_id}__*.xlsm")
+            )
+            if matches:
+                path = matches[0]
+    if path is None:
+        return None
+    header_row = int(data.get("header_row") or 1)
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheet_name = data.get("sheet_name")
+        sheet = (
+            workbook[sheet_name]
+            if sheet_name and sheet_name in workbook.sheetnames
+            else workbook[workbook.sheetnames[0]]
+        )
+        rows = list(sheet.iter_rows(min_row=header_row, max_row=header_row, values_only=True))
+    finally:
+        workbook.close()
+    if not rows:
+        return None
+    return tuple(rows[0] or ())
 
 
 def read_order_workbook(path: Path) -> dict[str, Any]:
@@ -230,6 +310,7 @@ def read_order_workbook(path: Path) -> dict[str, Any]:
 
 def _find_header(rows: list[tuple[Any, ...]]) -> tuple[int, dict[str, int]]:
     best: tuple[int, dict[str, int]] | None = None
+    fallback_labels = {_normalize_header(alias) for alias in RECEIVED_QTY_FALLBACK_ALIASES}
     for index, values in enumerate(rows[:30]):
         mapping: dict[str, int] = {}
         for column_index, cell in enumerate(values or ()):
@@ -241,6 +322,12 @@ def _find_header(rows: list[tuple[Any, ...]]) -> tuple[int, dict[str, int]]:
                     continue
                 if label in {_normalize_header(alias) for alias in aliases}:
                     mapping[field] = column_index
+        # No dedicated 입고수량 → use unused 옵션메모1 column for receive qty.
+        if "received_qty" not in mapping:
+            for column_index, cell in enumerate(values or ()):
+                if _normalize_header(cell) in fallback_labels:
+                    mapping["received_qty"] = column_index
+                    break
         required = {"barcode", "supplier", "product_name"}
         if required.issubset(mapping) and (best is None or len(mapping) > len(best[1])):
             best = (index, mapping)

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from openpyxl import Workbook
 
+from app import complete_workbook as complete_module
 from app import order_excel as order_module
 from app import order_worksheet as worksheet_module
 from app import receiving_export as export_mod
@@ -23,9 +24,10 @@ from app.order_excel import (
     save_order_workbook,
 )
 from app.order_match import MatchPath
-from app.order_worksheet import load_worksheet_store, save_misong_confirm_selection
+from app.order_worksheet import load_worksheet_store, patch_cells, save_misong_confirm_selection
 from app.receiving_export import build_misong_csv_bundle, export_download_filename
 from app.receiving_rules import apply_receiving_rules
+from app.complete_workbook import write_complete_workbook_from_order
 
 
 def _order_bytes() -> bytes:
@@ -154,6 +156,8 @@ class MisongCsvExportTests(unittest.TestCase):
             patch.object(worksheet_module, "WorksheetPath", self.worksheets),
             patch.object(export_mod, "BackendPath", root),
             patch.object(export_mod, "ExportsPath", self.exports),
+            patch.object(complete_module, "BackendPath", root),
+            patch.object(complete_module, "OrderOriginalsPath", self.orders),
         ]
         for item in self._patches:
             item.start()
@@ -258,6 +262,56 @@ class MisongCsvExportTests(unittest.TestCase):
         # desk 발주수량은 유지
         cell = load_worksheet_store(self.order_id).get("edits", {}).get(str(ami["excel_row"])) or {}
         self.assertNotEqual(cell.get("order_qty"), 0)
+
+    def test_manual_order_qty_zero_survives_misong_and_complete(self) -> None:
+        """장끼 없는 행: 사용자가 발주수량 0 → 미송 CSV 제외 + 완료엑셀 발주 0."""
+        from openpyxl import load_workbook
+
+        detail = get_order_workbook(self.order_id)
+        # 럭키룸: 발주2 · 기존미송0 — 장끼 미포함이면 발주만 0으로 지우면 됨
+        lucky = next(r for r in detail["rows"] if r["supplier"] == "럭키룸")
+        lucky_row = int(lucky["excel_row"])
+        patch_cells(
+            self.order_id,
+            patches=[{"row_id": f"excel:{lucky_row}", "field": "order_qty", "value": 0}],
+        )
+        self.assertEqual(
+            (load_worksheet_store(self.order_id).get("edits") or {})
+            .get(str(lucky_row), {})
+            .get("order_qty"),
+            0,
+        )
+
+        meta = build_misong_csv_bundle(
+            self.order_id,
+            keep_suppliers=["럭키룸"],
+            zero_suppliers=[],
+            receiving_run_id=None,
+        )
+        # Must not be wiped by restore_misong_wiped_order_qty
+        self.assertEqual(
+            (load_worksheet_store(self.order_id).get("edits") or {})
+            .get(str(lucky_row), {})
+            .get("order_qty"),
+            0,
+        )
+        path = self.exports / meta["export_id"] / "misong.csv"
+        with path.open(encoding="cp949") as handle:
+            rows = list(csv.DictReader(handle))
+        by_code = {r["바코드번호"]: int(r["미송수량"]) for r in rows}
+        self.assertNotIn("L1", by_code)
+
+        dest = self.exports / "complete-zero-order.xlsx"
+        write_complete_workbook_from_order(
+            order_id=self.order_id,
+            destination=dest,
+            receiving_lines=[],
+        )
+        wb = load_workbook(dest)
+        sheet = wb.active
+        order_col = int(detail["columns"]["order_qty"]) + 1
+        self.assertEqual(sheet.cell(row=lucky_row, column=order_col).value, 0)
+        wb.close()
 
 
 if __name__ == "__main__":

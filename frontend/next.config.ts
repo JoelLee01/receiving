@@ -7,7 +7,8 @@ const nextConfig: NextConfig = {
   ...(isVercel ? {} : { output: "standalone" as const }),
   cacheComponents: true,
   partialPrefetching: true,
-  allowedDevOrigins: ["127.0.0.1", "localhost"],
+  // next dev cross-origin (LAN IP UI). Standalone packaging does not use this.
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.192"],
   turbopack: {
     root: process.cwd(),
     rules: {

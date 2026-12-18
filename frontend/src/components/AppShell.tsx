@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { APP_VERSION } from "../lib/api";
+import type { AgentConnectionState } from "../lib/agentConnection";
+import AgentConnectionBanner from "./AgentConnectionBanner";
 
 export type AppSection =
   | "workbench"
@@ -31,10 +33,19 @@ type Props = {
   section: AppSection;
   onNavigate: (section: AppSection) => void;
   healthOk: boolean | null;
+  connection: AgentConnectionState;
+  onPaired: () => void;
   children: React.ReactNode;
 };
 
-export default function AppShell({ section, onNavigate, healthOk, children }: Props) {
+export default function AppShell({
+  section,
+  onNavigate,
+  healthOk,
+  connection,
+  onPaired,
+  children,
+}: Props) {
   const activeNav = section === "review" ? "workbench" : section;
   // 입고/발주 작업대는 엑셀·장끼 면적을 위해 좌측 네비 숨김.
   const hideNav = section === "workbench" || section === "orderDesk" || section === "review";
@@ -49,6 +60,28 @@ export default function AppShell({ section, onNavigate, healthOk, children }: Pr
       // localStorage unavailable — keep default
     }
   }, [section]);
+
+  const healthLabel =
+    connection.mode === "operations"
+      ? healthOk === true
+        ? connection.paired
+          ? "Agent 연결됨"
+          : "Agent 페어링 필요"
+        : healthOk === false
+          ? "Agent 미실행"
+          : "연결 확인 중…"
+      : healthOk === true
+        ? "로컬 PC 실행 중"
+        : healthOk === false
+          ? "백엔드 연결 안 됨"
+          : "연결 확인 중…";
+
+  const healthClass =
+    healthOk && (connection.mode !== "operations" || connection.paired)
+      ? "is-ok"
+      : healthOk === false || (healthOk && !connection.paired)
+        ? "is-bad"
+        : "";
 
   return (
     <div className={`saip-shell ${deskFocus ? "is-desk-focus" : ""} ${hideNav ? "is-nav-hidden" : ""}`}>
@@ -82,13 +115,9 @@ export default function AppShell({ section, onNavigate, healthOk, children }: Pr
           </nav>
 
           <div className="saip-sidebar-foot">
-            <p className={`saip-health ${healthOk ? "is-ok" : healthOk === false ? "is-bad" : ""}`}>
+            <p className={`saip-health ${healthClass}`}>
               <span aria-hidden="true">●</span>
-              {healthOk === true
-                ? "로컬 PC 실행 중"
-                : healthOk === false
-                  ? "백엔드 연결 안 됨"
-                  : "연결 확인 중…"}
+              {healthLabel}
             </p>
             <small>v{APP_VERSION}</small>
           </div>
@@ -96,14 +125,31 @@ export default function AppShell({ section, onNavigate, healthOk, children }: Pr
       ) : null}
 
       <div className="saip-main">
-        {healthOk === false ? (
-          <div className="saip-offline-banner" role="status">
-            <strong>백엔드 없이 화면만 열림</strong>
-            <span>
-              입고·OCR·발주 저장은 PC에서 API(:8000)를 켠 로컬 UI에서 사용하세요. 이 클라우드 주소는 미리보기용입니다.
-            </span>
-          </div>
-        ) : null}
+        {deskFocus ? (
+          <header className="saip-topbar" aria-label="동대문 사입입고">
+            <div className="saip-topbar-brand">
+              <span className="saip-topbar-mark" aria-hidden="true">
+                入
+              </span>
+              <div>
+                <strong>동대문 사입입고</strong>
+                <small>Local · {brandLabel}</small>
+              </div>
+            </div>
+            <div className="saip-topbar-status">
+              <p className={`saip-health ${healthClass}`}>
+                <span aria-hidden="true">●</span>
+                {healthLabel}
+              </p>
+              <span>v{APP_VERSION}</span>
+            </div>
+            <div className="saip-topbar-agent">
+              <AgentConnectionBanner connection={connection} onPaired={onPaired} />
+            </div>
+          </header>
+        ) : (
+          <AgentConnectionBanner connection={connection} onPaired={onPaired} />
+        )}
         {children}
       </div>
     </div>

@@ -790,7 +790,11 @@ def misong_zero_supplier_keys(store: dict[str, Any] | None) -> set[str]:
 
 
 def restore_misong_wiped_order_qty(order_id: str) -> dict[str, Any]:
-    """misong 다운로드가 desk 발주수량을 0으로 덮어쓴 편집을 원복한다."""
+    """Undo only misong_confirm bulk wipes — never erase intentional desk order_qty=0 edits.
+
+    Operators set 발주수량 to 0 for order lines that never went on the janggi
+    (not true 미송). Those cell_edit patches must survive misong/complete export.
+    """
     store = load_worksheet_store(order_id)
     edits = dict(store.get("edits") or {})
     wiped_keys: set[str] = set()
@@ -806,21 +810,15 @@ def restore_misong_wiped_order_qty(order_id: str) -> dict[str, Any]:
         cell = edits.get(excel_key)
         if not isinstance(cell, dict):
             continue
-        # history에 없더라도 misong이 만든 order_qty=0 only 패치도 제거
-        only_zero_order = (
-            set(cell.keys()) <= {"order_qty", "missing_qty"}
-            and cell.get("order_qty") == 0
-        )
-        if excel_key not in wiped_keys and not only_zero_order:
+        # Only rows zeroed by misong-confirm bulk action — not manual desk edits.
+        if excel_key not in wiped_keys:
             continue
         if "order_qty" not in cell and "missing_qty" not in cell:
             continue
         new_cell = dict(cell)
         new_cell.pop("order_qty", None)
         # force-zero 거래처용으로 같이 박아 둔 missing_qty=0 도 원복
-        if new_cell.get("missing_qty") == 0 and excel_key in wiped_keys:
-            new_cell.pop("missing_qty", None)
-        if new_cell.get("missing_qty") == 0 and only_zero_order:
+        if new_cell.get("missing_qty") == 0:
             new_cell.pop("missing_qty", None)
         if new_cell:
             edits[excel_key] = new_cell

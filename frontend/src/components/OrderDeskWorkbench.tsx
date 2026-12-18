@@ -166,6 +166,10 @@ export type DeskLiveStats = {
   reviewNeeded: number;
   unlinked: number;
   linked: number;
+  /** 불량교환 strip (발주0·미송0·입고≥1). */
+  defectExchange: number;
+  /** 교환 처리 strip / KPI (desk_status === 교환). */
+  exchangeProcess: number;
 };
 
 type Props = {
@@ -301,19 +305,20 @@ const SIM_COLORS = [
   "#4f46e5",
 ];
 
-function rowTone(status: string | undefined): "ok" | "review" | "block" | "wait" {
+function rowTone(status: string | undefined): "ok" | "review" | "block" | "wait" | "exchange" {
   const s = String(status || "");
+  if (s === "교환") return "exchange";
   if (s === "정상 입고" || s === "검수 완료") return "ok";
   if (s === "검수 필요") return "review";
-
   if (s === "취소" || s === "대체됨") return "block";
   return "wait";
 }
 
-function toneLabel(tone: "ok" | "review" | "block" | "wait"): string {
+function toneLabel(tone: "ok" | "review" | "block" | "wait" | "exchange"): string {
   if (tone === "ok") return "정상 완료";
   if (tone === "review") return "검수 필요";
   if (tone === "block") return "작업 차단";
+  if (tone === "exchange") return "교환 처리";
   return "일반 대기";
 }
 
@@ -436,6 +441,10 @@ export default function OrderDeskWorkbench({
   const [pdfCollapsed, setPdfCollapsed] = useState(false);
   /** Left janggi rail width (replaces old nav sidebar space). */
   const [pdfRailWidth, setPdfRailWidth] = useState(360);
+  /** Right filter pane width (supplier + product slicers). */
+  const [slicerPaneWidth, setSlicerPaneWidth] = useState(232);
+  /** Top (supplier) slicer height inside the right pane — taller default so more 거래처명 rows show. */
+  const [supplierSlicerHeight, setSupplierSlicerHeight] = useState(610);
   const [gridHeight, setGridHeight] = useState(() =>
     typeof window !== "undefined" ? Math.max(360, window.innerHeight - 200) : 520,
   );
@@ -473,6 +482,9 @@ export default function OrderDeskWorkbench({
   const deskRootRef = useRef<HTMLDivElement | null>(null);
   const filterPanelRef = useRef<HTMLDivElement | null>(null);
   const railDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const slicerWidthDragRef = useRef<{ startX: number; startW: number } | null>(null);
+  const slicerHeightDragRef = useRef<{ startY: number; startH: number } | null>(null);
+  const slicersPaneRef = useRef<HTMLElement | null>(null);
 
   const selectedRow = useMemo(
     () => sheet?.rows.find((r) => r.row_id === selectedRowId) ?? null,
@@ -1123,6 +1135,25 @@ export default function OrderDeskWorkbench({
       }));
   }, [sheet]);
 
+  // OCR 음수/교환차감으로 desk_status가 교환인 행 — 불량교환과 같은 스트립 UI.
+  const exchangeProcessRows = useMemo(() => {
+    if (!sheet) return [];
+    return sheet.rows
+      .filter((row) => {
+        if (row.row_status && row.row_status !== "active") return false;
+        return String(row.desk_status || "") === "교환";
+      })
+      .map((row) => ({
+        row_id: String(row.row_id),
+        excel_row: row.excel_row as number | undefined,
+        supplier: String(row.supplier || ""),
+        product_name: String(row.product_name || ""),
+        option: String(row.option || ""),
+        exchange_qty: Number(row.exchange_qty || 0),
+        label: "교환 처리",
+      }));
+  }, [sheet]);
+
   const similarityByExcelRow = useMemo(() => {
     const map = new Map<number, SimilarityPair>();
     for (const pair of Object.values(similarityByOcrKey)) {
@@ -1399,7 +1430,13 @@ export default function OrderDeskWorkbench({
 
   useEffect(() => {
     if (!onDeskStats || !sheet) {
-      onDeskStats?.({ reviewNeeded: 0, unlinked: 0, linked: 0 });
+      onDeskStats?.({
+        reviewNeeded: 0,
+        unlinked: 0,
+        linked: 0,
+        defectExchange: 0,
+        exchangeProcess: 0,
+      });
       return;
     }
     const active = sheet.rows.filter((r) => !r.row_status || r.row_status === "active");
@@ -1412,8 +1449,14 @@ export default function OrderDeskWorkbench({
       if (Number(r.order_qty || 0) === 0 && r.desk_status !== "발주 옵션 연결") return false;
       return rowNeedsDeskReview(r);
     }).length;
-    onDeskStats({ reviewNeeded, unlinked, linked });
-  }, [sheet, onDeskStats]);
+    onDeskStats({
+      reviewNeeded,
+      unlinked,
+      linked,
+      defectExchange: defectExchangeRows.length,
+      exchangeProcess: exchangeProcessRows.length,
+    });
+  }, [sheet, onDeskStats, defectExchangeRows, exchangeProcessRows]);
 
   const headerWithFilter = useCallback(
     (label: string, key: "barcode" | "option" | null, active: boolean) => (
@@ -1558,6 +1601,9 @@ export default function OrderDeskWorkbench({
             const parts: string[] = [];
             if (reviewHighlightKeys(rowData).has(col.key)) {
               parts.push("order-desk-cell-review");
+            }
+            if (col.key === "desk_status" && String(rowData.desk_status || "") === "교환") {
+              parts.push("order-desk-cell-exchange");
             }
             if (col.key === "product_name") {
               const excelRow = Number(rowData.excel_row);
@@ -2281,6 +2327,46 @@ export default function OrderDeskWorkbench({
     window.addEventListener("mouseup", onUp);
   };
 
+  const onSlicerWidthResizeStart = (event: ReactMouseEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    slicerWidthDragRef.current = { startX: event.clientX, startW: slicerPaneWidth };
+    const onMove = (e: MouseEvent) => {
+      if (!slicerWidthDragRef.current) return;
+      const next =
+        slicerWidthDragRef.current.startW - (e.clientX - slicerWidthDragRef.current.startX);
+      setSlicerPaneWidth(Math.max(180, Math.min(360, next)));
+    };
+    const onUp = () => {
+      slicerWidthDragRef.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const onSlicerHeightResizeStart = (event: ReactMouseEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    slicerHeightDragRef.current = { startY: event.clientY, startH: supplierSlicerHeight };
+    const onMove = (e: MouseEvent) => {
+      if (!slicerHeightDragRef.current) return;
+      const paneH = slicersPaneRef.current?.clientHeight ?? 520;
+      const next =
+        slicerHeightDragRef.current.startH + (e.clientY - slicerHeightDragRef.current.startY);
+      const maxH = Math.max(160, paneH - 126);
+      setSupplierSlicerHeight(Math.max(120, Math.min(maxH, next)));
+    };
+    const onUp = () => {
+      slicerHeightDragRef.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const toggleFullscreen = async () => {
     const root = deskRootRef.current;
     if (!root) return;
@@ -2595,6 +2681,35 @@ export default function OrderDeskWorkbench({
               </section>
             ) : null}
 
+            {exchangeProcessRows.length ? (
+              <section className="order-desk-defect" aria-label="교환 처리 목록">
+                <header>
+                  <strong>교환 처리</strong>
+                  <span>장끼 음수·교환차감 · 셀메이트 교환협의서 처리</span>
+                  <em>{exchangeProcessRows.length}</em>
+                </header>
+                <ul>
+                  {exchangeProcessRows.map((item) => (
+                    <li key={String(item.row_id || `${item.supplier}-${item.product_name}-${item.option}`)}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const row = sheet?.rows.find((r) => r.row_id === item.row_id);
+                          if (row) focusDeskRow(row);
+                        }}
+                      >
+                        <span className="order-desk-defect-tag">교환 처리</span>
+                        <strong>{item.supplier || "-"}</strong>
+                        <span>{item.product_name || "-"}</span>
+                        <span>{item.option || "-"}</span>
+                        <em>교환 {item.exchange_qty ?? 0}</em>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
             {defectExchangeRows.length ? (
               <section className="order-desk-defect" aria-label="불량교환 목록">
                 <header>
@@ -2783,8 +2898,23 @@ export default function OrderDeskWorkbench({
             </div>
           </div>
 
-          <aside className="order-desk-slicers" aria-label="거래처·상품 필터">
-            <section className="order-desk-slicer">
+          <div
+            className="order-desk-splitter is-slicer"
+            onMouseDown={onSlicerWidthResizeStart}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="필터 패널 너비 조절"
+          />
+          <aside
+            ref={slicersPaneRef}
+            className="order-desk-slicers"
+            style={{ width: slicerPaneWidth, flexBasis: slicerPaneWidth }}
+            aria-label="거래처·상품 필터"
+          >
+            <section
+              className="order-desk-slicer is-supplier"
+              style={{ height: supplierSlicerHeight, flexBasis: supplierSlicerHeight }}
+            >
               <header className="order-desk-slicer-head">
                 <strong>거래처명</strong>
                 <span>{selectedSuppliers.length || "전체"}</span>
@@ -2883,7 +3013,15 @@ export default function OrderDeskWorkbench({
               </ul>
             </section>
 
-            <section className="order-desk-slicer">
+            <div
+              className="order-desk-splitter is-slicer-vertical"
+              onMouseDown={onSlicerHeightResizeStart}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="거래처·상품 필터 높이 조절"
+            />
+
+            <section className="order-desk-slicer is-product">
               <header className="order-desk-slicer-head">
                 <strong>상품명</strong>
                 <span>{selectedProducts.length || "전체"}</span>
