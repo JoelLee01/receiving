@@ -13,7 +13,7 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$DownloadUrl,
   [string]$SetupPath = "",
-  [string]$Version = "0.2.1"
+  [string]$Version = "0.2.3"
 )
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -30,7 +30,7 @@ $manifest = @{
   product = "DongdaemunReceiving"
   latestVersion = $Version
   available = $true
-  os = "Windows 10/11 x64"
+  os = "Windows 10/11/Server 2019 x64"
   installer = @{
     fileName = "DongdaemunReceivingSetup.exe"
     url = $DownloadUrl

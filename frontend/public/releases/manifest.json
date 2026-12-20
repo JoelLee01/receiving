@@ -1,10 +1,10 @@
 {
     "installer":  {
-                      "publishedAt":  "2026-12-18T03:09:14.0873035Z",
-                      "sizeBytes":  734115225,
-                      "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.2-agent/DongdaemunReceivingSetup.exe",
+                      "publishedAt":  "2026-12-20T23:05:40.4736534Z",
+                      "sizeBytes":  680454827,
+                      "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.3-agent/DongdaemunReceivingSetup.exe",
                       "fileName":  "DongdaemunReceivingSetup.exe",
-                      "sha256":  "f33495c449ae351719a69f292d42763646b96eb0695934c482c3534e7bfdbffe"
+                      "sha256":  "bf241436610f38451a41e8e295012b9728f7a6167204cd1e743c500f5e20382c"
                   },
     "troubleshooting":  [
                             "연결 대기 중이면 Windows 로그인 후 Agent 자동 기동을 잠시 기다리세요.",
@@ -13,11 +13,11 @@
                             "인증이 폐기된 경우에만 연결코드로 다시 페어링하세요.",
                             "Python·Node·명령창 작업은 필요하지 않습니다."
                         ],
-    "os":  "Windows 10/11 x64",
+    "os":  "Windows 10/11/Server 2019 x64",
     "available":  true,
     "product":  "DongdaemunReceiving",
     "notes":  "로그인 시 Local Agent 자동 실행. 최초 1회 페어링 후 Credential Manager로 자동 재연결.",
-    "latestVersion":  "0.2.2",
+    "latestVersion":  "0.2.3",
     "installSteps":  [
                          "Setup.exe 다운로드 버튼을 누릅니다.",
                          "다운로드한 DongdaemunReceivingSetup.exe를 실행합니다.",

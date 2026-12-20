@@ -130,8 +130,12 @@ foreach ($port in @(8000, 3000)) {
   }
 }
 
-Write-Info "Creating desktop shortcut (does not alter other shortcuts)"
-& powershell -ExecutionPolicy Bypass -File (Join-Path $PackagingDir "create-desktop-shortcut.ps1")
+if ($env:SAIP_SKIP_SHORTCUT -eq "1") {
+  Write-Info "Skip desktop shortcut (Setup already creates launchers)"
+} else {
+  Write-Info "Creating desktop shortcut (does not alter other shortcuts)"
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $PackagingDir "create-desktop-shortcut.ps1")
+}
 
 Write-Host ""
 Write-Host "설치 완료."

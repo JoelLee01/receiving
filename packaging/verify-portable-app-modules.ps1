@@ -63,7 +63,8 @@ try {
     "backend/app/agent_middleware.py",
     "backend/app/pair_ui.py",
     "packaging/install-autostart.ps1",
-    "packaging/show-pairing-code.ps1"
+    "packaging/show-pairing-code.ps1",
+    "vendor/paddlex-models/PP-OCRv5_mobile_det/"
   )) {
     $hit = $z.Entries | Where-Object { $_.FullName -replace '\\','/' -like ("*" + $marker) } | Select-Object -First 1
     if (-not $hit) { $failed += "missing marker: $marker" }

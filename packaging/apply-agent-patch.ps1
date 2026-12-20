@@ -27,6 +27,15 @@ if (-not $AppDir) {
   $AppDir = Join-Path $env:LOCALAPPDATA "DongdaemunReceiving"
 }
 $PayloadRoot = Join-Path $AppDir "payload\DongdaemunReceiving"
+$currentPtr = Join-Path $AppDir "current.json"
+if (Test-Path -LiteralPath $currentPtr) {
+  try {
+    $ptr = Get-Content -LiteralPath $currentPtr -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($ptr.appRoot -and (Test-Path -LiteralPath (Join-Path $ptr.appRoot "backend\app"))) {
+      $PayloadRoot = [string]$ptr.appRoot
+    }
+  } catch { }
+}
 $DestApp = Join-Path $PayloadRoot "backend\app"
 $DestPackaging = Join-Path $PayloadRoot "packaging"
 $PatchRoot = $PSScriptRoot

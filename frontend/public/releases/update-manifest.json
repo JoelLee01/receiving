@@ -1,0 +1,161 @@
+{
+    "latestVersion":  "0.2.3",
+    "patch":  {
+                  "sizeBytes":  193277,
+                  "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.3-agent/DongdaemunReceivingAgentPatch-v0.2.3.zip",
+                  "sha256":  "a4cc216a07059606c7120197b395ec5eb309fae43a5be594e949fb752b1dec75",
+                  "fileName":  "DongdaemunReceivingAgentPatch-v0.2.3.zip"
+              },
+    "files":  [
+                  {
+                      "sha256":  "83d5b49da25e3fefe01df997fa8ca02599de90b767e548ab00e71e8fd8fa5515",
+                      "path":  "backend/app/agent_middleware.py"
+                  },
+                  {
+                      "sha256":  "84ccb8a453cebe549f558a773a1b89a48f4b0e8fd7912ad27c3024776fb3f9f7",
+                      "path":  "backend/app/agent_security.py"
+                  },
+                  {
+                      "sha256":  "a25a7888248813b9df6f2fcb21e9a98209b376c8d34145299f16fef071a1fdeb",
+                      "path":  "backend/app/atomic_io.py"
+                  },
+                  {
+                      "sha256":  "922ffe92dddcae0af93cecb3e1ee4099a9add1b352715c6cb2974c1633bd45da",
+                      "path":  "backend/app/auto_pipeline.py"
+                  },
+                  {
+                      "sha256":  "971f51da6c49b3389c6891d8e5c9bac129674892b8cbecc5d242fce30150624e",
+                      "path":  "backend/app/color_aliases.py"
+                  },
+                  {
+                      "sha256":  "ca5cfb1ef28065ef3d340853ea0953619f58d9702950e69514ceee134c68f5f1",
+                      "path":  "backend/app/complete_workbook.py"
+                  },
+                  {
+                      "sha256":  "e39fdc1601a393cde4331c7ddfde6f81cea47e92bd02e0a297ddc9533a9ca4ca",
+                      "path":  "backend/app/learning_store.py"
+                  },
+                  {
+                      "sha256":  "2f70401241514c57c2e24b1099ead537dbf96969822aa9b4cd20ae6436e23ad9",
+                      "path":  "backend/app/main.py"
+                  },
+                  {
+                      "sha256":  "2d278f0a894872efa2fb5febc8cf1bed4d57e014135baaf3c8d6f1b13458047a",
+                      "path":  "backend/app/manual_order_qty.py"
+                  },
+                  {
+                      "sha256":  "895a53e75fc52eec7fad731006ba2165bdbd3767402ade7e67e14caf2d16d1d6",
+                      "path":  "backend/app/ocr.py"
+                  },
+                  {
+                      "sha256":  "861c3a58c7d7169efe3bde5b1b28087daf01e227aef072ad60f3a5a026d1253e",
+                      "path":  "backend/app/ocr_batch.py"
+                  },
+                  {
+                      "sha256":  "8771f6b940ecb563cfb4ce8cf92f0b722cf7dce1b191c61e64440c4e7755b48d",
+                      "path":  "backend/app/ocr_product_parser.py"
+                  },
+                  {
+                      "sha256":  "7381c66208279d6d04957230ce1e2e16f0f10e6949973f1a63d324df09df4eed",
+                      "path":  "backend/app/ocr_product_rows.py"
+                  },
+                  {
+                      "sha256":  "58e3f4c52bcbe324355507f338ed105f097f11b9b4829f2b6195f1a68b3dc1c9",
+                      "path":  "backend/app/ocr_product_validation.py"
+                  },
+                  {
+                      "sha256":  "45a95e52c972ce1115f25e9d523952b2712959450e9b4efd1cac9b00eddedf2b",
+                      "path":  "backend/app/ocr_review.py"
+                  },
+                  {
+                      "sha256":  "09eaa24441832a74bc937ef7fa26fd78f37f207f61733e610fde0cfa8e3e92d5",
+                      "path":  "backend/app/ocr_row_type.py"
+                  },
+                  {
+                      "sha256":  "eaf7707b3f091d0ddbc437e626e4eb06676d7e95274e7a13b12b2f410f60b97e",
+                      "path":  "backend/app/ocr_rows.py"
+                  },
+                  {
+                      "sha256":  "fc2a4c6b502619f13523748e0fd3a7e251a5c5932a15e49b4773a69914674636",
+                      "path":  "backend/app/ocr_structure.py"
+                  },
+                  {
+                      "sha256":  "b5a9f733c61b1b6aaf3a32d96dd2fb3f8b15a3496a7c68d5c23688f3647f150b",
+                      "path":  "backend/app/option_match_memory.py"
+                  },
+                  {
+                      "sha256":  "beff24a69ac92a78f25bb62d73a82a6727622fe47f58ae56c290181f9deede5d",
+                      "path":  "backend/app/option_text_repair.py"
+                  },
+                  {
+                      "sha256":  "10eafeca23d260355690dde7e3bda5da701aeb40532ae09138a77ccff0293cf3",
+                      "path":  "backend/app/order_excel.py"
+                  },
+                  {
+                      "sha256":  "76c42513133e04adfd929b8d70de35789e5c665fe9b6ff388b84146b549e407b",
+                      "path":  "backend/app/order_match.py"
+                  },
+                  {
+                      "sha256":  "1542716c0f3e8e53b7a085855586bbee7a9114d185c4469dee1690be76fce4a2",
+                      "path":  "backend/app/order_worksheet.py"
+                  },
+                  {
+                      "sha256":  "54033590925ee2eab5b33cde94fc6b5e0d1c22b7d9f259b07ca3d526bbf55c45",
+                      "path":  "backend/app/pair_ui.py"
+                  },
+                  {
+                      "sha256":  "63e429b9a4d6f5d693bb0ddd5b3ead6779347d4d2933a1382470bffbf683880d",
+                      "path":  "backend/app/pdf_content_index.py"
+                  },
+                  {
+                      "sha256":  "ecb1d207e3be848c16c571bbf59dc63e50701bcd251199f27ee1f9355ccdc40f",
+                      "path":  "backend/app/processing_history.py"
+                  },
+                  {
+                      "sha256":  "d3aa3c9684c2dd180e28018467f3a90325fb3cc2831aca3ddf9fab643d1bedb6",
+                      "path":  "backend/app/product_code.py"
+                  },
+                  {
+                      "sha256":  "388d4c0fcc808c235f4068edfef3e80952d361b053d7fc38281b57ff7bea4868",
+                      "path":  "backend/app/product_field_memory.py"
+                  },
+                  {
+                      "sha256":  "97789a97802eeb0a4dfab6f3c798e3d3694b6b16c35f0a8f9d42e3d86b4a4e5e",
+                      "path":  "backend/app/product_name_links.py"
+                  },
+                  {
+                      "sha256":  "15efa379b180c7eac5dd28ce183387913af0ed1e14c9cdd6ac268ee915513073",
+                      "path":  "backend/app/receive_gate.py"
+                  },
+                  {
+                      "sha256":  "73fd8362df00ecb88b0841bb41bec15d1e6a93c743818e13f93d7f8ddcc58db8",
+                      "path":  "backend/app/receiving_export.py"
+                  },
+                  {
+                      "sha256":  "9a2a163b108ddc9543ae8107719cb4d5be9b9d52701ba57722e99a873dda0cae",
+                      "path":  "backend/app/receiving_rules.py"
+                  },
+                  {
+                      "sha256":  "9cb0667be6b6759c40c36f07509f5ac9b9bcfc626a437d64d7711c60388fdaba",
+                      "path":  "backend/app/session_state.py"
+                  },
+                  {
+                      "sha256":  "d667508a33cf780d7c14854f13c42f34c3cd0a1e3bd14785f5b8ca456a85bf33",
+                      "path":  "backend/app/supplier_alias.py"
+                  },
+                  {
+                      "sha256":  "8a5e7df33d6c5c1077caa95e2ec8f5169f3afed4d0e65a9976f51e167a832d5b",
+                      "path":  "backend/app/test_data_reset.py"
+                  },
+                  {
+                      "sha256":  "27cefc86ab68e699aac3470194bdbfeb8c63ed668b4529fb90d423acc2e48323",
+                      "path":  "backend/app/vault_purge.py"
+                  },
+                  {
+                      "sha256":  "e081498d67c6b65b26ff3f2b6a890f8cb63dd240433dbfb7b03e2e688cd11b2d",
+                      "path":  "backend/app/zip_ingest.py"
+                  }
+              ],
+    "publishedAt":  "2026-12-20T23:05:41.0400840Z",
+    "notes":  "Storage is never part of the update payload."
+}

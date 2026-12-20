@@ -12,7 +12,7 @@ $OutRoot = Join-Path $Root "dist"
 $Cache = Join-Path $OutRoot "cache"
 $StageName = "DongdaemunReceiving"
 $Stage = Join-Path $OutRoot $StageName
-$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.1" }
+$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.3" }
 $ZipPath = Join-Path $OutRoot ("DongdaemunReceiving-offline-portable-win-x64-v{0}.zip" -f $Version)
 $SkipFrontendBuild = ($env:SKIP_FRONTEND_BUILD -eq "1")
 
@@ -129,7 +129,7 @@ $LocalModels = Join-Path $env:USERPROFILE ".paddlex\official_models"
 $StageModels = Join-Path $Stage "vendor\paddlex-models"
 if (Test-Path $LocalModels) {
   New-Item -ItemType Directory -Force -Path $StageModels | Out-Null
-  foreach ($name in @("PP-OCRv5_server_det", "korean_PP-OCRv5_mobile_rec")) {
+  foreach ($name in @("PP-OCRv5_mobile_det", "korean_PP-OCRv5_mobile_rec", "PP-OCRv5_server_det", "PP-LCNet_x1_0_textline_ori")) {
     $src = Join-Path $LocalModels $name
     if (Test-Path $src) {
       Copy-Item $src (Join-Path $StageModels $name) -Recurse -Force
@@ -205,6 +205,12 @@ vendor\python 과 vendor\node 를 포함합니다. 시스템 Python/Node는 변�
 "@
 # ASCII filename only — Korean filenames have produced illegal '?' zip entries on some toolchains.
 Set-Content -Path (Join-Path $Stage "README-install.txt") -Value $Readme -Encoding UTF8
+
+Write-Info "Strip __pycache__ / .pyc before zip (avoid MAX_PATH on customer PCs)"
+Get-ChildItem -LiteralPath $Stage -Recurse -Force -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+Get-ChildItem -LiteralPath $Stage -Recurse -Force -File -Filter "*.pyc" -ErrorAction SilentlyContinue |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 
 Write-Info "Compressing $ZipPath (tar - much faster than Compress-Archive for 1GB+)"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }

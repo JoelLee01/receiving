@@ -30,7 +30,7 @@ try {
     "vendor/python/python.exe",
     "vendor/node/node.exe",
     "vendor/wheels/",
-    "vendor/paddlex-models/PP-OCRv5_server_det",
+    "vendor/paddlex-models/PP-OCRv5_mobile_det",
     "vendor/paddlex-models/korean_PP-OCRv5_mobile_rec",
     "backend/app/main.py",
     "backend/app/ocr.py",
