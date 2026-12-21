@@ -15,12 +15,12 @@ import {
 } from "../components/SecondaryViews";
 import {
   API_BASE,
-  checkHealth,
   fetchAgentStatus,
   getApiBase,
   getStoredAgentToken,
   installAgentFetchAuthPatch,
   isOperationsHost,
+  resolveApiBase,
   responseMessage,
   restoreAgentSession,
   setStoredAgentToken,
@@ -188,14 +188,16 @@ export default function HomePage() {
 
   const refreshConnection = useCallback(async () => {
     const operations = isOperationsHost();
-    const resolved = getApiBase();
-    setApiBase(resolved);
     installAgentFetchAuthPatch();
+
+    const portProbe = await resolveApiBase({ timeoutMs: 2500, force: true });
+    const resolved = portProbe.base || "";
+    setApiBase(resolved);
 
     const manifest = operations ? await fetchReleaseManifest(4000) : null;
     const latestVersion = manifest?.latestVersion || null;
 
-    const ok = resolved ? await checkHealth(2500) : false;
+    const ok = Boolean(resolved);
     setHealthOk(ok);
     if (ok) connectionMetaRef.current.sawHealthy = true;
     const startedAt = connectionMetaRef.current.startedAt || Date.now();
@@ -282,8 +284,11 @@ export default function HomePage() {
       helpKind,
       phase,
       latestVersion,
+      activePort: portProbe.activePort,
+      preferredPortOk: portProbe.preferredOk,
+      legacyPortOk: portProbe.legacyOk,
     });
-    return { ok, paired: effectivePaired, resolved, operations };
+    return { ok, paired: effectivePaired, resolved, operations, portProbe };
   }, []);
   useEffect(() => {
     let alive = true;
@@ -298,10 +303,16 @@ export default function HomePage() {
         return;
       }
       if (!snap.ok) {
+        const bothDown =
+          snap.portProbe?.preferredOk === false && snap.portProbe?.legacyOk === false;
         setSessionBootNotice(
           snap.operations
-            ? "Local Agent 기동 대기 중 — Windows 로그인 후 자동 실행됩니다. 잠시만 기다려 주세요."
-            : "백엔드 연결 안 됨 — PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
+            ? bothDown
+              ? "Local Agent 연결 실패 — :18000(신규)·:8000(구버전) 모두 응답 없음. 설치·실행 후 새로고침하세요."
+              : "Local Agent 기동 대기 중 — Windows 로그인 후 자동 실행됩니다. 잠시만 기다려 주세요."
+            : bothDown
+              ? "백엔드 연결 안 됨 — :18000(신규)·:8000(구버전) 모두 응답 없음. Agent를 켠 뒤 새로고침하세요."
+              : "백엔드 연결 안 됨 — PC에서 API(:18000 우선, :8000 호환)를 켠 뒤 새로고침하세요.",
         );
         return;
       }
@@ -385,7 +396,7 @@ export default function HomePage() {
         if (alive) {
           setHealthOk(false);
           setSessionBootNotice(
-            "백엔드 연결 안 됨 — 화면은 열립니다. PC에서 API(:8000)를 켠 뒤 새로고침하세요.",
+            "백엔드 연결 안 됨 — 화면은 열립니다. PC에서 API(:18000 우선, :8000 호환)를 켠 뒤 새로고침하세요.",
           );
         }
       }

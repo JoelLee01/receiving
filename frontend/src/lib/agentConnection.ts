@@ -21,6 +21,10 @@ export type AgentConnectionState = {
   helpKind: string | null;
   phase: AgentPhase;
   latestVersion?: string | null;
+  /** Live Agent port after dual-port probe (18000 preferred, 8000 fallback). */
+  activePort?: number | null;
+  preferredPortOk?: boolean | null;
+  legacyPortOk?: boolean | null;
 };
 
 export function resolveAgentPhase(input: {

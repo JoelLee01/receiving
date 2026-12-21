@@ -17,10 +17,14 @@ export default function AgentConnectionBanner({ connection, onPaired }: Props) {
 
   if (connection.mode !== "operations") {
     if (connection.healthOk !== false) return null;
+    const portHint =
+      connection.preferredPortOk === false && connection.legacyPortOk === false
+        ? ":18000(신규)·:8000(구버전) 모두 응답 없음"
+        : ":18000 우선, :8000 호환";
     return (
       <div className="saip-offline-banner" role="status">
         <strong>백엔드 연결 안 됨</strong>
-        <span>이 PC에서 Local API(:8000)를 켠 뒤 새로고침하세요.</span>
+        <span>이 PC에서 Local API({portHint})를 켠 뒤 새로고침하세요.</span>
       </div>
     );
   }
@@ -64,11 +68,20 @@ export default function AgentConnectionBanner({ connection, onPaired }: Props) {
           <strong>{phaseTitle(phase)}</strong>
           <span>
             {paired && agentUp
-              ? `OCR ${connection.agent?.ocr_ready ? "실행 가능" : "준비 중"}${version ? ` · Agent v${version}` : ""}`
+              ? `OCR ${connection.agent?.ocr_ready ? "실행 가능" : "준비 중"}${version ? ` · Agent v${version}` : ""}${
+                  connection.activePort ? ` · :${connection.activePort}` : ""
+                }`
               : connection.helpKind
-                ? connectionHelpMessage(connection.helpKind)
+                ? connectionHelpMessage(connection.helpKind, {
+                    preferredOk: connection.preferredPortOk,
+                    legacyOk: connection.legacyPortOk,
+                    activePort: connection.activePort,
+                  })
                 : !agentUp
-                  ? connectionHelpMessage("agent_down")
+                  ? connectionHelpMessage("agent_down", {
+                      preferredOk: connection.preferredPortOk,
+                      legacyOk: connection.legacyPortOk,
+                    })
                   : connectionHelpMessage("pairing_required")}
           </span>
           {!paired && agentUp ? (

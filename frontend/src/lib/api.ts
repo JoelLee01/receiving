@@ -1,7 +1,7 @@
 /**
  * API client for local UI, LAN UI, and Vercel → Local OCR Agent.
  *
- * Token storage (Vercel ↔ http://127.0.0.1:8000):
+ * Token storage (Vercel ↔ Local Agent on loopback):
  * - The agent runs on a different origin than the Vercel page, so an HttpOnly
  *   cookie set by the agent is not sent on cross-origin fetch without
  *   credentialed CORS + shared site — not available for loopback pairing.
@@ -11,17 +11,27 @@
  * - Risk: XSS on the Vercel origin could read the token. Mitigations:
  *   no user HTML injection, revoke/re-pair, token never logged, Origin+Host
  *   checks on the agent. Prefer revoke if a device is shared/untrusted.
+ *
+ * Port transition (8000 → 18000):
+ * - Preferred / default: 18000 (new Agent).
+ * - Legacy fallback: 8000 (old Agent still installed).
+ * - Probe both; if both respond, prefer 18000.
  */
 
-const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(
-  /\/$/,
-  "",
-);
+/** New Agent default port. */
+export const AGENT_API_PORT_PREFERRED = 18000;
+/** Old Agent compatibility port. */
+export const AGENT_API_PORT_LEGACY = 8000;
+export const AGENT_API_PORTS = [AGENT_API_PORT_PREFERRED, AGENT_API_PORT_LEGACY] as const;
 
-/** Build-time / SSR default. Prefer `getApiBase()` in browser code. */
+const RAW_API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL ?? `http://127.0.0.1:${AGENT_API_PORT_PREFERRED}`
+).replace(/\/$/, "");
+
+/** Build-time / SSR default. Prefer `getApiBase()` / `resolveApiBase()` in browser code. */
 export const API_BASE = RAW_API_BASE;
 
-export const APP_VERSION = "0.2.7";
+export const APP_VERSION = "0.2.8";
 export const OPERATIONS_HOST = "ocr-receiving.vercel.app";
 export const OPERATIONS_ORIGIN = `https://${OPERATIONS_HOST}`;
 export const AGENT_TOKEN_KEY = "saip.agentToken";
@@ -47,46 +57,248 @@ export type AgentStatus = {
   operations_origin?: string;
 };
 
+export type AgentPortProbeResult = {
+  /** Selected API base, or null when none responded. */
+  base: string | null;
+  preferredBase: string;
+  legacyBase: string;
+  preferredOk: boolean;
+  legacyOk: boolean;
+  activePort: number | null;
+};
+
+let cachedApiBase: string | null = null;
+let cachedProbe: AgentPortProbeResult | null = null;
+
 export function isOperationsHost(hostname?: string): boolean {
   const host = hostname ?? (typeof window !== "undefined" ? window.location.hostname : "");
   return host === OPERATIONS_HOST;
 }
 
+export function clearApiBaseCache(): void {
+  cachedApiBase = null;
+  cachedProbe = null;
+}
+
+export function getCachedApiBase(): string | null {
+  return cachedApiBase;
+}
+
+export function getCachedPortProbe(): AgentPortProbeResult | null {
+  return cachedProbe;
+}
+
+/** Replace or append port on an http(s) base URL. */
+export function withAgentApiPort(base: string, port: number): string {
+  const trimmed = base.replace(/\/$/, "");
+  try {
+    const url = new URL(trimmed);
+    url.port = String(port);
+    return url.origin;
+  } catch {
+    return trimmed.replace(/:\d+$/, `:${port}`);
+  }
+}
+
 /**
- * Resolve API base for the current browser page.
- * - localhost UI → local API
- * - LAN UI → same host :8000
- * - Vercel operations host → http://127.0.0.1:8000 (Local Agent on this PC)
+ * Candidate bases in preference order: 18000 first, then 8000.
+ * Empty when this page must not talk to a local agent.
  */
-export function getApiBase(): string {
-  if (typeof window === "undefined") return RAW_API_BASE;
-  const { protocol, hostname } = window.location;
-  const isLoopback = hostname === "localhost" || hostname === "127.0.0.1";
-  const isPrivateLan = PRIVATE_LAN_RE.test(hostname);
+export function getAgentApiCandidateBases(
+  hostname?: string,
+  protocol?: string,
+): string[] {
+  if (typeof window === "undefined" && hostname == null) {
+    return [withAgentApiPort(RAW_API_BASE, AGENT_API_PORT_PREFERRED)];
+  }
+  const host =
+    hostname ?? (typeof window !== "undefined" ? window.location.hostname : "127.0.0.1");
+  const proto =
+    protocol ?? (typeof window !== "undefined" ? window.location.protocol : "http:");
+  const isLoopback = host === "localhost" || host === "127.0.0.1";
+  const isPrivateLan = PRIVATE_LAN_RE.test(host);
 
   if (isPrivateLan) {
-    return `${protocol}//${hostname}:8000`;
+    return [
+      `${proto}//${host}:${AGENT_API_PORT_PREFERRED}`,
+      `${proto}//${host}:${AGENT_API_PORT_LEGACY}`,
+    ];
   }
 
-  if (isOperationsHost(hostname)) {
-    return "http://127.0.0.1:8000";
+  if (isOperationsHost(host)) {
+    return [
+      `http://127.0.0.1:${AGENT_API_PORT_PREFERRED}`,
+      `http://127.0.0.1:${AGENT_API_PORT_LEGACY}`,
+    ];
   }
 
   // Other remote HTTPS pages must not call a bare HTTP API.
-  if (!isLoopback && protocol === "https:" && RAW_API_BASE.startsWith("http://")) {
-    return "";
+  if (!isLoopback && proto === "https:" && RAW_API_BASE.startsWith("http://")) {
+    return [];
   }
 
-  if (!isLoopback && LOCAL_API_RE.test(RAW_API_BASE) && !isOperationsHost(hostname)) {
+  if (!isLoopback && LOCAL_API_RE.test(RAW_API_BASE) && !isOperationsHost(host)) {
     // Preview vercel.app etc. — do not attach to this PC's agent.
-    if (hostname.endsWith(".vercel.app")) return "";
+    if (host.endsWith(".vercel.app")) return [];
   }
 
-  return RAW_API_BASE;
+  if (isLoopback || LOCAL_API_RE.test(RAW_API_BASE)) {
+    const loopHost = RAW_API_BASE.includes("localhost") ? "localhost" : "127.0.0.1";
+    const loopProto = RAW_API_BASE.startsWith("https:") ? "https:" : "http:";
+    return [
+      `${loopProto}//${loopHost}:${AGENT_API_PORT_PREFERRED}`,
+      `${loopProto}//${loopHost}:${AGENT_API_PORT_LEGACY}`,
+    ];
+  }
+
+  // Non-loopback custom API URL: single base, no dual-port rewrite.
+  return [RAW_API_BASE];
+}
+
+/**
+ * Sync preferred base (18000) before/without probe. After `resolveApiBase`,
+ * returns the cached live base (may be 8000).
+ */
+export function getApiBase(): string {
+  if (cachedApiBase) return cachedApiBase;
+  const candidates = getAgentApiCandidateBases();
+  return candidates[0] ?? "";
 }
 
 export function isApiConfigured(): boolean {
   return Boolean(getApiBase());
+}
+
+export function isAgentApiUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url, typeof window !== "undefined" ? window.location.href : undefined);
+    const hostOk =
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      PRIVATE_LAN_RE.test(parsed.hostname);
+    if (!hostOk) return false;
+    const port = parsed.port
+      ? Number(parsed.port)
+      : parsed.protocol === "https:"
+        ? 443
+        : 80;
+    return (
+      port === AGENT_API_PORT_PREFERRED || port === AGENT_API_PORT_LEGACY
+    );
+  } catch {
+    return (
+      url.startsWith(`http://127.0.0.1:${AGENT_API_PORT_PREFERRED}`) ||
+      url.startsWith(`http://127.0.0.1:${AGENT_API_PORT_LEGACY}`) ||
+      url.startsWith(`http://localhost:${AGENT_API_PORT_PREFERRED}`) ||
+      url.startsWith(`http://localhost:${AGENT_API_PORT_LEGACY}`)
+    );
+  }
+}
+
+/** Pick 18000 when both ok; else whichever responded; else null. */
+export function pickPreferredAgentBase(probe: {
+  preferredBase: string;
+  legacyBase: string;
+  preferredOk: boolean;
+  legacyOk: boolean;
+}): { base: string | null; activePort: number | null } {
+  if (probe.preferredOk) {
+    return { base: probe.preferredBase, activePort: AGENT_API_PORT_PREFERRED };
+  }
+  if (probe.legacyOk) {
+    return { base: probe.legacyBase, activePort: AGENT_API_PORT_LEGACY };
+  }
+  return { base: null, activePort: null };
+}
+
+async function probeHealthAt(base: string, timeoutMs: number): Promise<boolean> {
+  if (!base || typeof window === "undefined") return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${base}/health`, { signal: controller.signal });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Probe 18000 and 8000 (parallel). Prefer 18000 when both respond.
+ * Caches the selected base for subsequent `getApiBase()` / `fetchApi`.
+ */
+export async function resolveApiBase(options?: {
+  timeoutMs?: number;
+  force?: boolean;
+}): Promise<AgentPortProbeResult> {
+  const timeoutMs = options?.timeoutMs ?? 2500;
+  const force = options?.force ?? false;
+  if (!force && cachedProbe) return cachedProbe;
+
+  const candidates = getAgentApiCandidateBases();
+  if (candidates.length === 0) {
+    const empty: AgentPortProbeResult = {
+      base: null,
+      preferredBase: "",
+      legacyBase: "",
+      preferredOk: false,
+      legacyOk: false,
+      activePort: null,
+    };
+    cachedApiBase = null;
+    cachedProbe = empty;
+    return empty;
+  }
+
+  const preferredBase =
+    candidates.find((c) => c.endsWith(`:${AGENT_API_PORT_PREFERRED}`)) ?? candidates[0];
+  const legacyBase =
+    candidates.find((c) => c.endsWith(`:${AGENT_API_PORT_LEGACY}`)) ??
+    (candidates.length > 1 ? candidates[1] : withAgentApiPort(preferredBase, AGENT_API_PORT_LEGACY));
+
+  // Single non-dual base (custom remote): probe only that base.
+  if (candidates.length === 1 && !candidates[0].endsWith(`:${AGENT_API_PORT_PREFERRED}`) && !candidates[0].endsWith(`:${AGENT_API_PORT_LEGACY}`)) {
+    const ok = await probeHealthAt(candidates[0], timeoutMs);
+    const result: AgentPortProbeResult = {
+      base: ok ? candidates[0] : null,
+      preferredBase: candidates[0],
+      legacyBase: "",
+      preferredOk: ok,
+      legacyOk: false,
+      activePort: ok ? Number(new URL(candidates[0]).port || 0) || null : null,
+    };
+    cachedApiBase = result.base;
+    cachedProbe = result;
+    return result;
+  }
+
+  const [preferredOk, legacyOk] = await Promise.all([
+    probeHealthAt(preferredBase, timeoutMs),
+    candidates.length > 1 || legacyBase !== preferredBase
+      ? probeHealthAt(legacyBase, timeoutMs)
+      : Promise.resolve(false),
+  ]);
+
+  const picked = pickPreferredAgentBase({
+    preferredBase,
+    legacyBase,
+    preferredOk,
+    legacyOk,
+  });
+
+  const result: AgentPortProbeResult = {
+    base: picked.base,
+    preferredBase,
+    legacyBase,
+    preferredOk,
+    legacyOk,
+    activePort: picked.activePort,
+  };
+  cachedApiBase = result.base;
+  cachedProbe = result;
+  return result;
 }
 
 export function getStoredAgentToken(): string | null {
@@ -148,18 +360,16 @@ export async function fetchApi(
 }
 
 export async function checkHealth(timeoutMs = 2500): Promise<boolean> {
-  const base = getApiBase();
-  if (!base) return false;
-  try {
-    const response = await fetchApi("/health", { timeoutMs });
-    return response.ok;
-  } catch {
-    return false;
-  }
+  const probe = await resolveApiBase({ timeoutMs, force: true });
+  return Boolean(probe.base);
 }
 
 export async function fetchAgentStatus(timeoutMs = 2500): Promise<AgentStatus | null> {
   try {
+    if (!getApiBase()) {
+      const probe = await resolveApiBase({ timeoutMs, force: false });
+      if (!probe.base) return null;
+    }
     const response = await fetchApi("/api/agent/status", { timeoutMs });
     if (!response.ok) return null;
     return (await response.json()) as AgentStatus;
@@ -254,7 +464,7 @@ export function exportDateStamp(date: Date = new Date()): string {
 
 /**
  * Patch window.fetch so all calls to the Local Agent include the bearer token
- * when the page is the operations Vercel host. Avoids rewriting every workbench.
+ * when the page is the operations Vercel host. Allows both :18000 and :8000.
  */
 export function installAgentFetchAuthPatch(): void {
   if (typeof window === "undefined") return;
@@ -269,10 +479,7 @@ export function installAgentFetchAuthPatch(): void {
         : input instanceof URL
           ? input.href
           : input.url;
-    const toAgent =
-      url.startsWith("http://127.0.0.1:8000") ||
-      url.startsWith("http://localhost:8000");
-    if (!toAgent) return original(input, init);
+    if (!isAgentApiUrl(url)) return original(input, init);
     const headers = new Headers(init?.headers || {});
     for (const [key, value] of Object.entries(authHeaders())) {
       if (!headers.has(key)) headers.set(key, value);
@@ -282,12 +489,27 @@ export function installAgentFetchAuthPatch(): void {
   w.__saipFetchPatched = true;
 }
 
-export function connectionHelpMessage(kind: string): string {
+export type ConnectionHelpContext = {
+  preferredOk?: boolean | null;
+  legacyOk?: boolean | null;
+  activePort?: number | null;
+};
+
+export function connectionHelpMessage(kind: string, ctx?: ConnectionHelpContext): string {
   switch (kind) {
     case "agent_starting":
       return "Local OCR Agent가 기동 중입니다. Windows 로그인 후 자동 실행을 기다리는 중이며, 잠시 후 자동으로 연결됩니다.";
-    case "agent_down":
-      return "Local OCR Agent가 꺼져 있습니다. Setup을 설치하거나 바탕화면 Agent 바로가기를 실행한 뒤 새로고침하세요.";
+    case "agent_down": {
+      const preferredOk = ctx?.preferredOk;
+      const legacyOk = ctx?.legacyOk;
+      if (preferredOk === false && legacyOk === false) {
+        return `Local OCR Agent에 연결할 수 없습니다. 신규 포트(:${AGENT_API_PORT_PREFERRED})와 구버전 포트(:${AGENT_API_PORT_LEGACY}) 모두 응답이 없습니다. Setup을 설치하거나 Agent 바로가기를 실행한 뒤 새로고침하세요.`;
+      }
+      if (preferredOk === false && legacyOk == null) {
+        return `Local OCR Agent(:${AGENT_API_PORT_PREFERRED})에 연결할 수 없습니다. 에이전트 실행 여부와 방화벽을 확인하세요.`;
+      }
+      return `Local OCR Agent가 꺼져 있습니다. Setup을 설치하거나 바탕화면 Agent 바로가기를 실행한 뒤 새로고침하세요. (:${AGENT_API_PORT_PREFERRED} 우선, :${AGENT_API_PORT_LEGACY} 호환)`;
+    }
     case "pairing_required":
       return "최초 연결이 필요합니다. 바탕화면 '동대문 연결코드'로 코드를 확인한 뒤 아래에 입력하세요. (한 번만)";
     case "token_revoked":
@@ -297,7 +519,7 @@ export function connectionHelpMessage(kind: string): string {
     case "lna_denied":
       return "브라우저가 로컬 네트워크 접근을 거부했습니다. 사이트 설정에서 로컬 네트워크 접근을 허용하세요.";
     case "network":
-      return "Local Agent에 연결할 수 없습니다. 에이전트 실행 여부와 방화벽을 확인하세요.";
+      return `Local Agent에 연결할 수 없습니다. :${AGENT_API_PORT_PREFERRED}(신규) / :${AGENT_API_PORT_LEGACY}(구버전) 실행 여부와 방화벽을 확인하세요.`;
     default:
       return "Local Agent 연결에 문제가 있습니다. 에이전트를 실행했는지 확인하세요.";
   }
