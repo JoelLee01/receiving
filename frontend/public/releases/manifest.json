@@ -1,10 +1,10 @@
 {
     "installer":  {
-                      "publishedAt":  "2026-12-21T01:04:33.7751497Z",
-                      "sizeBytes":  680456057,
-                      "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.5-agent/DongdaemunReceivingSetup.exe",
+                      "publishedAt":  "2026-12-21T01:43:47.9871632Z",
+                      "sizeBytes":  680457658,
+                      "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.6-agent/DongdaemunReceivingSetup.exe",
                       "fileName":  "DongdaemunReceivingSetup.exe",
-                      "sha256":  "d91367864389783a3fef3fbff065bcec2ed194eb05bb053c1496b8db13ad009c"
+                      "sha256":  "af5b079c46ad99eddf9bbc6fccc13f30edaaff37361e07006ec7242372f7c265"
                   },
     "troubleshooting":  [
                             "연결 대기 중이면 Windows 로그인 후 Agent 자동 기동을 잠시 기다리세요.",
@@ -17,7 +17,7 @@
     "available":  true,
     "product":  "DongdaemunReceiving",
     "notes":  "로그인 시 Local Agent 자동 실행. 최초 1회 페어링 후 Credential Manager로 자동 재연결.",
-    "latestVersion":  "0.2.5",
+    "latestVersion":  "0.2.6",
     "installSteps":  [
                          "Setup.exe 다운로드 버튼을 누릅니다.",
                          "다운로드한 DongdaemunReceivingSetup.exe를 실행합니다.",

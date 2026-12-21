@@ -35,7 +35,10 @@ function Test-SupportedWindows {
     $caption = [string](Get-WmiObject Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
     $build = [int][Environment]::OSVersion.Version.Build
   }
+  # 32-bit PowerShell on 64-bit Windows reports PROCESSOR_ARCHITECTURE=x86.
+  # PROCESSOR_ARCHITEW6432 is the real OS architecture in that case.
   $arch = $env:PROCESSOR_ARCHITECTURE
+  if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
   if ($arch -notin @("AMD64", "ARM64")) {
     throw "Unsupported architecture: $arch (need x64)"
   }
@@ -314,21 +317,31 @@ function Test-PayloadIntegrity([string]$VersionRoot) {
 }
 
 function Wait-AgentHealthy {
-  param([int]$Seconds = 120)
-  $healthOk = $false
+  param(
+    [int]$Seconds = 180,
+    [string]$ExpectedVersion = ""
+  )
   for ($i = 1; $i -le $Seconds; $i++) {
     try {
       $h = Invoke-WebRequest "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 3
       if ($h.StatusCode -eq 200) {
-        $healthOk = $true
-        try {
-          $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 15
-          if ($st.ok -and $st.ocr_ready) { return $true }
-        } catch { }
+        $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 15
+        $versionOk = (-not $ExpectedVersion) -or ([string]$st.version -eq $ExpectedVersion)
+        if ($st.ok -and $st.ocr_ready -and $versionOk) { return $true }
       }
     } catch { }
     Start-Sleep -Seconds 1
   }
-  # Slow Server CPUs can answer /health before OCR status import finishes.
-  return $healthOk
+  return $false
+}
+
+function Get-PreviousAgentStart([string]$AppDir) {
+  $ptr = Read-CurrentPointer $AppDir
+  if ($ptr -and $ptr.appRoot) {
+    $fromPtr = Join-Path ([string]$ptr.appRoot) "packaging\start.ps1"
+    if (Test-PathLong $fromPtr) { return $fromPtr }
+  }
+  $legacy = Join-Path $AppDir "payload\DongdaemunReceiving\packaging\start.ps1"
+  if (Test-PathLong $legacy) { return $legacy }
+  return $null
 }

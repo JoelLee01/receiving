@@ -1,12 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
-  Official install engine for Setup.exe and repair.
-  Layout:
-    AppDir\app\vX.Y.Z     program files
-    AppDir\storage        customer data (never deleted)
-    AppDir\updates        staging / downloads
-    AppDir\logs
-  Success requires integrity + health + ocr_ready.
+  Official install engine for Setup.exe.
+  Extract and verify in staging first. Switch the running program only after
+  Agent health + OCR checks succeed. Never delete storage.
 #>
 param(
   [Parameter(Mandatory = $true)]
@@ -25,16 +21,26 @@ $CanonicalStorage = Join-Path $AppDir "storage"
 $Marker = Join-Path $AppDir "install-complete.txt"
 $Log = Join-Path $Logs "install-from-setup.log"
 $LogAlias = Join-Path $AppDir "install-from-setup.log"
+$FailFile = Join-Path $Logs "last-fail.txt"
+
+$script:Stage = "init"
+$script:StageCode = 1
+$script:FailPath = $AppDir
+$script:AgentStopped = $false
+$script:PreviousStart = $null
+
+function Set-InstallStage([string]$Name, [int]$Code, [string]$Path) {
+  $script:Stage = $Name
+  $script:StageCode = $Code
+  if ($Path) { $script:FailPath = $Path }
+  Write-AgentLog $Log ("STAGE {0} code={1} path={2}" -f $Name, $Code, $script:FailPath)
+}
 
 function Expand-PortableZip([string]$ZipPath, [string]$Destination) {
   if (Test-Path -LiteralPath $Destination) {
-    $aside = $Destination + ".old-" + (Get-Date -Format "HHmmss")
-    try { Rename-Item -LiteralPath $Destination -NewName (Split-Path $aside -Leaf) -ErrorAction Stop }
-    catch { Remove-Item -LiteralPath $Destination -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $Destination -Recurse -Force -ErrorAction SilentlyContinue
   }
   New-Item -ItemType Directory -Force -Path $Destination | Out-Null
-  # Server 2019 tar stops or drops files once a path exceeds MAX_PATH (260).
-  # start.ps1 is stored near the end of the zip, after the long paddle headers.
   Write-AgentLog $Log ("extract dest len={0} path={1}" -f $Destination.Length, $Destination)
   $zipFull = (Resolve-Path -LiteralPath $ZipPath).Path
   $started = Get-Date
@@ -56,13 +62,16 @@ function Expand-PortableZip([string]$ZipPath, [string]$Destination) {
     Write-AgentLog $Log "tar.exe missing — ZipFile extract"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFull, $Destination)
+    $exitCode = 0
   }
   $innerStart = Join-Path $Destination "DongdaemunReceiving\packaging\start.ps1"
   $innerPy = Join-Path $Destination "DongdaemunReceiving\vendor\python\python.exe"
   if (-not ((Test-PathLong $innerStart) -and (Test-PathLong $innerPy))) {
+    $script:FailPath = $Destination
     throw "Extract incomplete (exit=$exitCode). start.ps1 or python.exe missing after unpack"
   }
   if (($null -ne $exitCode) -and ([int]$exitCode -ne 0)) {
+    $script:FailPath = $ZipPath
     throw "Extract failed tar exit=$exitCode"
   }
   Write-AgentLog $Log ("extract ok in {0}s" -f [int]((Get-Date) - $started).TotalSeconds)
@@ -122,26 +131,81 @@ exit /b 1
   }
 }
 
+function Write-InstallFailure([string]$Message) {
+  $text = @(
+    "stage=$($script:Stage)"
+    "code=$($script:StageCode)"
+    "path=$($script:FailPath)"
+    "message=$Message"
+  ) -join "`r`n"
+  Write-AgentLog $Log ("FAIL stage={0} code={1} path={2} message={3}" -f $script:Stage, $script:StageCode, $script:FailPath, $Message)
+  try {
+    Set-Content -LiteralPath $FailFile -Value $text -Encoding UTF8
+    $desk = [Environment]::GetFolderPath("Desktop")
+    if ($desk) {
+      Copy-Item -LiteralPath $Log -Destination (Join-Path $desk "DongdaemunReceiving-install-log.txt") -Force
+      Set-Content -LiteralPath (Join-Path $desk "DongdaemunReceiving-install-fail.txt") -Value $text -Encoding UTF8
+    }
+  } catch { }
+}
+
 New-Item -ItemType Directory -Force -Path $AppDir, $Logs, $Updates | Out-Null
 $env:SAIP_INSTALL_LOG_ALIAS = $LogAlias
 Set-Content -LiteralPath $Log -Value ("install-from-setup " + (Get-Date).ToString("o")) -Encoding UTF8
 Set-Content -LiteralPath $LogAlias -Value ("install-from-setup " + (Get-Date).ToString("o")) -Encoding UTF8
 
 try {
+  Set-InstallStage "precheck" 10 $AppDir
   $caption = Test-SupportedWindows
-  Write-AgentLog $Log "OS=$caption"
+  $osArch = $env:PROCESSOR_ARCHITECTURE
+  if ($env:PROCESSOR_ARCHITEW6432) { $osArch = $env:PROCESSOR_ARCHITEW6432 }
+  Write-AgentLog $Log ("OS=$caption processArch=$($env:PROCESSOR_ARCHITECTURE) osArch=$osArch powershell=$PSHOME")
   Assert-DiskAndWriteAccess -AppDir $AppDir
   if (-not (Test-Path -LiteralPath $Zip)) { throw "portable.zip missing" }
   Write-AgentLog $Log ("zip size=" + (Get-Item -LiteralPath $Zip).Length)
 
+  $script:PreviousStart = Get-PreviousAgentStart $AppDir
   $prev = Read-CurrentPointer $AppDir
   $prevVersion = if ($prev) { [string]$prev.version } else { "" }
-  $prevRoot = if ($prev) { [string]$prev.appRoot } else { "" }
+  Write-AgentLog $Log ("previous start=" + $(if ($script:PreviousStart) { $script:PreviousStart } else { "(none)" }))
 
-  Write-AgentLog $Log "Stopping Local Agent only"
+  # Staging first. The installed program and running Agent stay untouched until verification passes.
+  Set-InstallStage "extract-staging" 30 $Zip
+  $shortRoot = Get-ShortWritableRoot
+  $stage = Join-Path $shortRoot ("s" + [guid]::NewGuid().ToString("n").Substring(0, 8))
+  Write-AgentLog $Log "short extract root $stage"
+  Expand-PortableZip -ZipPath $Zip -Destination $stage
+  $stagedRoot = Join-Path $stage "DongdaemunReceiving"
+  if (-not $Version) { $Version = Read-PackageVersion $stagedRoot }
+  Write-AgentLog $Log "package version=$Version"
+
+  Set-InstallStage "verify-staging" 40 $stagedRoot
+  Test-PayloadIntegrity $stagedRoot
+
+  Set-InstallStage "apply-staging" 50 $stagedRoot
+  $versionRoot = Get-InstallVersionRoot $AppDir $Version
+  Write-AgentLog $Log ("version root len={0} path={1}" -f $versionRoot.Length, $versionRoot)
+  $script:FailPath = $versionRoot
+  $parent = Split-Path -Parent $versionRoot
+  New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  if (Test-Path -LiteralPath $versionRoot) {
+    $aside = $versionRoot + ".old-" + (Get-Date -Format "HHmmss")
+    try { Rename-Item -LiteralPath $versionRoot -NewName (Split-Path $aside -Leaf) -ErrorAction Stop }
+    catch { Write-AgentLog $Log "version folder locked — overlay copy" }
+  }
+  New-Item -ItemType Directory -Force -Path $versionRoot | Out-Null
+  & robocopy.exe $stagedRoot $versionRoot /E /XD __pycache__ storage /XF *.pyc /NFL /NDL /NJH /NJS /nc /ns /np /R:2 /W:2 | Out-Null
+  if ([int]$LASTEXITCODE -ge 8) { throw "robocopy version folder failed exit=$LASTEXITCODE" }
+
+  Set-InstallStage "verify-applied" 55 $versionRoot
+  Test-PayloadIntegrity $versionRoot
+
+  # Stop only after the new files are staged and verified.
+  Set-InstallStage "stop-agent" 20 $AppDir
   Stop-LocalAgentOnly -AppDir $AppDir
+  $script:AgentStopped = $true
 
-  # Backup + migrate storage BEFORE touching program folders.
+  Set-InstallStage "storage-backup" 25 $CanonicalStorage
   $backupRoot = Join-Path $AppDir ("storage-backup-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
   $sources = @(Find-ExistingStorageDirs $AppDir | Where-Object { $_ -ne $CanonicalStorage })
   if (-not (Test-Path -LiteralPath $CanonicalStorage)) {
@@ -150,49 +214,48 @@ try {
   foreach ($src in $sources) {
     $item = Get-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
-    $files = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force -ErrorAction SilentlyContinue)
-    if ($files.Count -eq 0) { continue }
+    $stats = Get-TreeStatsLong $src
+    if ($stats.Count -eq 0) { continue }
     Write-AgentLog $Log "backup storage from $src"
+    $script:FailPath = $src
     New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
     Copy-StorageVerified -Source $src -Destination (Join-Path $backupRoot ([guid]::NewGuid().ToString("n"))) -LogPath $Log
     Copy-StorageVerified -Source $src -Destination $CanonicalStorage -LogPath $Log
   }
-
-  $shortRoot = Get-ShortWritableRoot
-  $stage = Join-Path $shortRoot ("s" + [guid]::NewGuid().ToString("n").Substring(0, 8))
-  Write-AgentLog $Log "short extract root $stage"
-  Expand-PortableZip -ZipPath $Zip -Destination $stage
-  $stagedRoot = Join-Path $stage "DongdaemunReceiving"
-  if (-not $Version) { $Version = Read-PackageVersion $stagedRoot }
-  Write-AgentLog $Log "package version=$Version"
-  Test-PayloadIntegrity $stagedRoot
-
-  $versionRoot = Get-InstallVersionRoot $AppDir $Version
-  Write-AgentLog $Log ("version root len={0} path={1}" -f $versionRoot.Length, $versionRoot)
-  New-Item -ItemType Directory -Force -Path (Join-Path $AppDir "app") | Out-Null
-  if (Test-Path -LiteralPath $versionRoot) {
-    $aside = $versionRoot + ".old-" + (Get-Date -Format "HHmmss")
-    try { Rename-Item -LiteralPath $versionRoot -NewName (Split-Path $aside -Leaf) -ErrorAction Stop }
-    catch {
-      Write-AgentLog $Log "version folder locked — overlay copy"
-    }
-  }
-  New-Item -ItemType Directory -Force -Path $versionRoot | Out-Null
-  & robocopy.exe $stagedRoot $versionRoot /E /XD __pycache__ storage /XF *.pyc /NFL /NDL /NJH /NJS /nc /ns /np /R:2 /W:2 | Out-Null
-  if ([int]$LASTEXITCODE -ge 8) { throw "robocopy version folder failed exit=$LASTEXITCODE" }
-  Test-PayloadIntegrity $versionRoot
   Ensure-StorageJunction -VersionRoot $versionRoot -CanonicalStorage $CanonicalStorage -LogPath $Log
 
   $InstallPs1 = Join-Path $versionRoot "packaging\install.ps1"
   if (Test-Path -LiteralPath $InstallPs1) {
+    Set-InstallStage "runtime-check" 56 $InstallPs1
     $env:SAIP_SKIP_SHORTCUT = "1"
     Push-Location (Join-Path $versionRoot "packaging")
     try {
       & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $InstallPs1
-      if ($LASTEXITCODE -ne 0) { throw "packaging\install.ps1 failed" }
+      if ($LASTEXITCODE -ne 0) { throw "packaging\install.ps1 failed exit=$LASTEXITCODE" }
     } finally { Pop-Location }
   }
 
+  if ($env:SAIP_INSTALL_FAIL_STAGE -eq "health") {
+    Set-InstallStage "health" 70 "http://127.0.0.1:8000/health"
+    throw "forced health failure for rollback test"
+  }
+
+  Set-InstallStage "start-agent" 60 (Join-Path $versionRoot "packaging\start.ps1")
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $versionRoot "packaging\start.ps1") -ApiOnly -NoBrowser -BindMode local
+
+  Set-InstallStage "health" 70 "http://127.0.0.1:8000/api/agent/status"
+  if (-not (Wait-AgentHealthy -Seconds 180 -ExpectedVersion $Version)) {
+    $errLog = Join-Path $versionRoot "packaging\runtime\logs\api.err.log"
+    if (Test-Path -LiteralPath $errLog) {
+      $tail = @(Get-Content -LiteralPath $errLog -Tail 12 -ErrorAction SilentlyContinue)
+      if ($tail.Count) { Write-AgentLog $Log ("api.err: " + ($tail -join " | ")) }
+    }
+    throw "Health/OCR check failed after install"
+  }
+  Write-AgentLog $Log "HEALTH=200 ocr_ready=true version=$Version"
+
+  # Commit only after the new Agent is healthy.
+  Set-InstallStage "commit" 80 $versionRoot
   Write-CurrentPointer -AppDir $AppDir -Version $Version -AppRoot $versionRoot -PreviousVersion $prevVersion
   Ensure-PayloadCompatJunction -AppDir $AppDir -VersionRoot $versionRoot -LogPath $Log
   Write-AppDirLaunchers $versionRoot
@@ -204,32 +267,9 @@ try {
       if ($LASTEXITCODE -ne 0) { throw "autostart exit=$LASTEXITCODE" }
       Write-AgentLog $Log "autostart registered"
     } catch {
-      # Agent start below is the success condition. Autostart is retried, then logged.
       Write-AgentLog $Log ("autostart warning: " + $_.Exception.Message)
     }
   }
-
-  $start = Join-Path $versionRoot "packaging\start.ps1"
-  Write-AgentLog $Log "Starting Agent"
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -ApiOnly -NoBrowser -BindMode local
-  if (-not (Wait-AgentHealthy 180)) {
-    $errLog = Join-Path $versionRoot "packaging\runtime\logs\api.err.log"
-    if (Test-Path -LiteralPath $errLog) {
-      $tail = @(Get-Content -LiteralPath $errLog -Tail 12 -ErrorAction SilentlyContinue)
-      if ($tail.Count) { Write-AgentLog $Log ("api.err: " + ($tail -join " | ")) }
-    }
-    throw "Health/OCR check failed after install"
-  }
-  try {
-    $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 20
-    if ([string]$st.version -ne [string]$Version) {
-      throw "Agent version mismatch running=$($st.version) expected=$Version"
-    }
-  } catch {
-    if ($_.Exception.Message -like "Agent version mismatch*") { throw }
-    Write-AgentLog $Log ("status check warning: " + $_.Exception.Message)
-  }
-  Write-AgentLog $Log "HEALTH=200 ocr_ready=true"
 
   try {
     if (Test-Path -LiteralPath $stage) {
@@ -242,26 +282,15 @@ try {
   exit 0
 }
 catch {
-  Write-AgentLog $Log ("FAIL: " + $_.Exception.Message)
-  try {
-    Set-Content -LiteralPath (Join-Path $Logs "last-fail.txt") -Value $_.Exception.Message -Encoding UTF8
-    $desk = [Environment]::GetFolderPath("Desktop")
-    if ($desk) {
-      Copy-Item -LiteralPath $Log -Destination (Join-Path $desk "DongdaemunReceiving-install-log.txt") -Force
+  Write-InstallFailure $_.Exception.Message
+  if ($script:AgentStopped -and $script:PreviousStart -and (Test-PathLong $script:PreviousStart)) {
+    try {
+      Write-AgentLog $Log ("rollback start " + $script:PreviousStart)
+      Stop-LocalAgentOnly -AppDir $AppDir
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:PreviousStart -ApiOnly -NoBrowser -BindMode local
+    } catch {
+      Write-AgentLog $Log ("rollback failed: " + $_.Exception.Message)
     }
-  } catch { }
-  # Rollback pointer if a previous healthy version exists.
-  try {
-    $prev = $null
-    if ($prevRoot -and (Test-Path -LiteralPath (Join-Path $prevRoot "packaging\start.ps1"))) {
-      Write-AgentLog $Log "rollback to previous version $prevVersion"
-      Write-CurrentPointer -AppDir $AppDir -Version $prevVersion -AppRoot $prevRoot -PreviousVersion ""
-      Ensure-PayloadCompatJunction -AppDir $AppDir -VersionRoot $prevRoot -LogPath $Log
-      Ensure-StorageJunction -VersionRoot $prevRoot -CanonicalStorage $CanonicalStorage -LogPath $Log
-      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $prevRoot "packaging\start.ps1") -ApiOnly -NoBrowser -BindMode local
-    }
-  } catch {
-    Write-AgentLog $Log ("rollback failed: " + $_.Exception.Message)
   }
-  exit 1
+  exit $script:StageCode
 }

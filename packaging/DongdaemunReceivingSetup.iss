@@ -2,10 +2,10 @@
 ; Build: ISCC.exe packaging\DongdaemunReceivingSetup.iss
 
 #define MyAppName "동대문 사입입고 Local Agent"
-#define MyAppVersion "0.2.5"
+#define MyAppVersion "0.2.6"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.5.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.6.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}
@@ -22,6 +22,8 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 CloseApplications=no
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -66,7 +68,7 @@ begin
     if not FileExists(LogPath) then
       LogPath := AppDir + '\install-from-setup.log';
     WizardForm.StatusLabel.Caption := '프로그램 파일 압축 해제 및 Agent 시작 중 (몇 분 소요)…';
-    if not Exec('powershell.exe',
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
       '-NoProfile -ExecutionPolicy Bypass -File "' + AppDir + '\install-from-setup.ps1" -AppDir "' + AppDir + '"',
       '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
     begin
@@ -80,8 +82,8 @@ begin
       if FileExists(FailPath) then
         LoadStringFromFile(FailPath, FailText);
       if FailText = '' then
-        FailText := '자세한 원인은 로그 파일을 확인하세요.';
-      MsgBox('설치가 완료되지 않았습니다.'#13#10#13#10 + FailText + #13#10#13#10'로그: ' + LogPath + #13#10'바탕화면: DongdaemunReceiving-install-log.txt', mbError, MB_OK);
+        FailText := 'stage=unknown'#13#10'code=' + IntToStr(ResultCode) + #13#10'path=' + AppDir + #13#10'message=설치 스크립트가 실패 내용을 남기지 못했습니다.';
+      MsgBox('설치가 완료되지 않았습니다.'#13#10#13#10 + FailText + #13#10#13#10'로그: ' + LogPath + #13#10'바탕화면: DongdaemunReceiving-install-fail.txt', mbError, MB_OK);
       Abort;
     end;
   end;
