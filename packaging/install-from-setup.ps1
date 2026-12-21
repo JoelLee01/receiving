@@ -28,6 +28,8 @@ $script:StageCode = 1
 $script:FailPath = $AppDir
 $script:AgentStopped = $false
 $script:PreviousStart = $null
+$script:PreviousRoot = ""
+$script:PreviousVersion = ""
 
 function Set-InstallStage([string]$Name, [int]$Code, [string]$Path) {
   $script:Stage = $Name
@@ -161,13 +163,26 @@ try {
   if ($env:PROCESSOR_ARCHITEW6432) { $osArch = $env:PROCESSOR_ARCHITEW6432 }
   Write-AgentLog $Log ("OS=$caption processArch=$($env:PROCESSOR_ARCHITECTURE) osArch=$osArch powershell=$PSHOME")
   Assert-DiskAndWriteAccess -AppDir $AppDir
+  Assert-AgentPortAvailable -AppDir $AppDir -LogPath $Log
   if (-not (Test-Path -LiteralPath $Zip)) { throw "portable.zip missing" }
   Write-AgentLog $Log ("zip size=" + (Get-Item -LiteralPath $Zip).Length)
+  Write-AgentLog $Log ("agent api port=" + (Get-AgentApiPort))
 
-  $script:PreviousStart = Get-PreviousAgentStart $AppDir
   $prev = Read-CurrentPointer $AppDir
   $prevVersion = if ($prev) { [string]$prev.version } else { "" }
-  Write-AgentLog $Log ("previous start=" + $(if ($script:PreviousStart) { $script:PreviousStart } else { "(none)" }))
+  $script:PreviousVersion = $prevVersion
+  # Capture the pre-install running path now. Copying the new version must not replace this rollback target.
+  if ($prev -and $prev.appRoot) { $script:PreviousRoot = [string]$prev.appRoot }
+  $script:PreviousStart = Get-PreviousAgentStart $AppDir
+  if ($script:PreviousStart) {
+    Write-AgentLog $Log ("rollback root=" + $script:PreviousRoot)
+    Write-AgentLog $Log ("previous start=" + $script:PreviousStart)
+  } else {
+    Write-AgentLog $Log ("rollback target missing or invalid: " + $(if ($script:PreviousRoot) { $script:PreviousRoot } else { "(none)" }))
+  }
+  if ($prev -and $prev.previousAppRoot) {
+    Write-AgentLog $Log ("recorded previousAppRoot=" + [string]$prev.previousAppRoot)
+  }
 
   # Staging first. The installed program and running Agent stay untouched until verification passes.
   Set-InstallStage "extract-staging" 30 $Zip
@@ -183,19 +198,33 @@ try {
   Test-PayloadIntegrity $stagedRoot
 
   Set-InstallStage "apply-staging" 50 $stagedRoot
-  $versionRoot = Get-InstallVersionRoot $AppDir $Version
+  $preferredRoot = Get-InstallVersionRoot $AppDir $Version
+  $versionRoot = $preferredRoot
+  # Keep an existing version folder in place. The running Agent uses that folder.
+  if (Test-Path -LiteralPath $preferredRoot) {
+    $stamp = Get-Date -Format "yyyyMMddHHmmss"
+    $versionRoot = $preferredRoot + ".next-" + $stamp
+    if (($versionRoot.Length + 180) -gt 248) {
+      $versionRoot = Join-Path (Get-ShortWritableRoot) ("app\v{0}.next-{1}" -f $Version, $stamp)
+    }
+    Write-AgentLog $Log ("existing version folder preserved: " + $preferredRoot)
+    Write-AgentLog $Log ("apply root " + $versionRoot)
+  }
   Write-AgentLog $Log ("version root len={0} path={1}" -f $versionRoot.Length, $versionRoot)
   $script:FailPath = $versionRoot
   $parent = Split-Path -Parent $versionRoot
   New-Item -ItemType Directory -Force -Path $parent | Out-Null
-  if (Test-Path -LiteralPath $versionRoot) {
-    $aside = $versionRoot + ".old-" + (Get-Date -Format "HHmmss")
-    try { Rename-Item -LiteralPath $versionRoot -NewName (Split-Path $aside -Leaf) -ErrorAction Stop }
-    catch { Write-AgentLog $Log "version folder locked — overlay copy" }
-  }
   New-Item -ItemType Directory -Force -Path $versionRoot | Out-Null
-  & robocopy.exe $stagedRoot $versionRoot /E /XD __pycache__ storage /XF *.pyc /NFL /NDL /NJH /NJS /nc /ns /np /R:2 /W:2 | Out-Null
-  if ([int]$LASTEXITCODE -ge 8) { throw "robocopy version folder failed exit=$LASTEXITCODE" }
+  $robo = Start-Process -FilePath "robocopy.exe" -ArgumentList @(
+    "`"$stagedRoot`"", "`"$versionRoot`"",
+    "/E", "/XD", "__pycache__", "storage", "/XF", "*.pyc",
+    "/NFL", "/NDL", "/NJH", "/NJS", "/nc", "/ns", "/np", "/R:2", "/W:2"
+  ) -PassThru -NoNewWindow
+  $null = $robo.Handle
+  $robo.WaitForExit()
+  $roboExit = $robo.ExitCode
+  Write-AgentLog $Log ("robocopy exit=" + $roboExit)
+  if ($null -eq $roboExit -or [int]$roboExit -ge 8) { throw "robocopy version folder failed exit=$roboExit" }
 
   Set-InstallStage "verify-applied" 55 $versionRoot
   Test-PayloadIntegrity $versionRoot
@@ -236,14 +265,29 @@ try {
   }
 
   if ($env:SAIP_INSTALL_FAIL_STAGE -eq "health") {
-    Set-InstallStage "health" 70 "http://127.0.0.1:8000/health"
+    Set-InstallStage "health" 70 ((Get-AgentApiBase) + "/health")
     throw "forced health failure for rollback test"
   }
 
   Set-InstallStage "start-agent" 60 (Join-Path $versionRoot "packaging\start.ps1")
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $versionRoot "packaging\start.ps1") -ApiOnly -NoBrowser -BindMode local
+  $startOut = Join-Path $Logs "start-agent.out.log"
+  $startErr = Join-Path $Logs "start-agent.err.log"
+  $startProc = Start-Process -FilePath "powershell.exe" -ArgumentList @(
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $versionRoot "packaging\start.ps1"),
+    "-ApiOnly", "-NoBrowser", "-BindMode", "local"
+  ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $startOut -RedirectStandardError $startErr
+  $null = $startProc.Handle
+  $startProc.WaitForExit()
+  foreach ($startLog in @($startOut, $startErr)) {
+    if (Test-Path -LiteralPath $startLog) {
+      Get-Content -LiteralPath $startLog -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_) { Write-AgentLog $Log ([string]$_) }
+      }
+    }
+  }
+  if ($startProc.ExitCode -ne 0) { throw "Agent start failed exit=$($startProc.ExitCode)" }
 
-  Set-InstallStage "health" 70 "http://127.0.0.1:8000/api/agent/status"
+  Set-InstallStage "health" 70 ((Get-AgentApiBase) + "/api/agent/status")
   if (-not (Wait-AgentHealthy -Seconds 180 -ExpectedVersion $Version)) {
     $errLog = Join-Path $versionRoot "packaging\runtime\logs\api.err.log"
     if (Test-Path -LiteralPath $errLog) {
@@ -256,7 +300,7 @@ try {
 
   # Commit only after the new Agent is healthy.
   Set-InstallStage "commit" 80 $versionRoot
-  Write-CurrentPointer -AppDir $AppDir -Version $Version -AppRoot $versionRoot -PreviousVersion $prevVersion
+  Write-CurrentPointer -AppDir $AppDir -Version $Version -AppRoot $versionRoot -PreviousVersion $prevVersion -PreviousAppRoot $script:PreviousRoot
   Ensure-PayloadCompatJunction -AppDir $AppDir -VersionRoot $versionRoot -LogPath $Log
   Write-AppDirLaunchers $versionRoot
 
@@ -283,13 +327,24 @@ try {
 }
 catch {
   Write-InstallFailure $_.Exception.Message
-  if ($script:AgentStopped -and $script:PreviousStart -and (Test-PathLong $script:PreviousStart)) {
-    try {
-      Write-AgentLog $Log ("rollback start " + $script:PreviousStart)
-      Stop-LocalAgentOnly -AppDir $AppDir
-      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:PreviousStart -ApiOnly -NoBrowser -BindMode local
-    } catch {
-      Write-AgentLog $Log ("rollback failed: " + $_.Exception.Message)
+  if ($script:AgentStopped) {
+    if (-not $script:PreviousStart -or -not (Test-PathLong $script:PreviousStart) -or -not $script:PreviousRoot) {
+      Write-AgentLog $Log ("rollback target missing or invalid; not starting another path: " + $(if ($script:PreviousRoot) { $script:PreviousRoot } else { "(none)" }))
+    } else {
+      try {
+        Write-AgentLog $Log ("rollback start " + $script:PreviousStart)
+        Stop-LocalAgentOnly -AppDir $AppDir
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:PreviousStart -ApiOnly -NoBrowser -BindMode local
+        if (Test-RollbackHealthy -AppRoot $script:PreviousRoot -ExpectedVersion $script:PreviousVersion) {
+          Write-AgentLog $Log ("rollback ok root=" + $script:PreviousRoot)
+        } else {
+          $running = Get-ListeningAgentProcess
+          $exe = if ($running) { [string]$running.ExecutablePath } else { "(none)" }
+          Write-AgentLog $Log ("rollback failed health or path root=" + $script:PreviousRoot + " exe=" + $exe)
+        }
+      } catch {
+        Write-AgentLog $Log ("rollback failed: " + $_.Exception.Message)
+      }
     }
   }
   exit $script:StageCode

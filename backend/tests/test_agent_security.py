@@ -70,20 +70,20 @@ class AgentSecurityTests(unittest.TestCase):
 
             restored = sec.restore_session(
                 origin=sec.OPERATIONS_ORIGIN,
-                host="127.0.0.1:8000",
+                host="127.0.0.1:18000",
             )
             self.assertTrue(restored["ok"])
             self.assertEqual(restored["token"], token)
 
-            forbidden = sec.restore_session(origin="https://evil.example", host="127.0.0.1:8000")
+            forbidden = sec.restore_session(origin="https://evil.example", host="127.0.0.1:18000")
             self.assertEqual(forbidden.get("error"), "forbidden")
 
-            lan_host = sec.restore_session(origin=sec.OPERATIONS_ORIGIN, host="192.168.0.10:8000")
+            lan_host = sec.restore_session(origin=sec.OPERATIONS_ORIGIN, host="192.168.0.10:18000")
             self.assertEqual(lan_host.get("error"), "forbidden")
 
             sec.revoke_pairing()
             self.assertNotIn(sec.CRED_TARGET_NAME, store)
-            after = sec.restore_session(origin=sec.OPERATIONS_ORIGIN, host="127.0.0.1:8000")
+            after = sec.restore_session(origin=sec.OPERATIONS_ORIGIN, host="127.0.0.1:18000")
             self.assertFalse(after["ok"])
 
     def test_expired_and_rate_limit(self) -> None:
@@ -101,9 +101,9 @@ class AgentSecurityTests(unittest.TestCase):
 
     def test_host_allowlist_local(self) -> None:
         with mock.patch.dict("os.environ", {"SAIP_BIND_MODE": "local"}):
-            self.assertTrue(sec.host_allowed("127.0.0.1:8000"))
-            self.assertFalse(sec.host_allowed("192.168.0.192:8000"))
-            self.assertFalse(sec.host_allowed("evil.example:8000"))
+            self.assertTrue(sec.host_allowed("127.0.0.1:18000"))
+            self.assertFalse(sec.host_allowed("192.168.0.192:18000"))
+            self.assertFalse(sec.host_allowed("evil.example:18000"))
 
     def test_origin_operations_only(self) -> None:
         self.assertEqual(sec.classify_origin(sec.OPERATIONS_ORIGIN), "operations")

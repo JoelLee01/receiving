@@ -79,9 +79,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $PatchRoot "app"))) {
 Write-Host "[INFO] AppDir = $AppDir"
 Write-Host "[INFO] Patching app modules + launchers (storage untouched)"
 
-# Stop listening agent on :8000 if it is our install
+# Stop listening agent on :18000 if it is our install
 function Stop-LocalAgentPort {
-  $conns = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
+  $conns = Get-NetTCPConnection -LocalPort 18000 -State Listen -ErrorAction SilentlyContinue
   foreach ($c in $conns) {
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
     if ($proc -and $proc.CommandLine -match 'DongdaemunReceiving|uvicorn app\.main:app') {
@@ -162,7 +162,7 @@ if (-not $NoRestart -and -not $KeepStopped) {
   $ok = $false
   for ($i = 0; $i -lt 45; $i++) {
     try {
-      $r = Invoke-WebRequest "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 2
+      $r = Invoke-WebRequest "http://127.0.0.1:18000/health" -UseBasicParsing -TimeoutSec 2
       if ($r.StatusCode -eq 200) { $ok = $true; break }
     } catch {}
     Start-Sleep -Seconds 2

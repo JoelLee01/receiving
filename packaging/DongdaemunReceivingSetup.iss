@@ -2,10 +2,10 @@
 ; Build: ISCC.exe packaging\DongdaemunReceivingSetup.iss
 
 #define MyAppName "동대문 사입입고 Local Agent"
-#define MyAppVersion "0.2.7"
+#define MyAppVersion "0.2.9"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.7.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.9.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}

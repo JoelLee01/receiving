@@ -1,11 +1,11 @@
 #Requires -Version 5.1
-# Open Windows Firewall for same-Wi-Fi access to UI(:3000) and API(:8000).
+# Open Windows Firewall for same-Wi-Fi access to UI(:3000) and API(:18000).
 # Run once (may prompt for Administrator).
 $ErrorActionPreference = "Stop"
 
 $rules = @(
   @{ Name = "SaipReceiving-UI-3000"; Port = 3000 },
-  @{ Name = "SaipReceiving-API-8000"; Port = 8000 }
+  @{ Name = "SaipReceiving-API-18000"; Port = 18000 }
 )
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(

@@ -1,4 +1,4 @@
-# 인수인계: 동대문 영수증 로컬 OCR
+﻿# 인수인계: 동대문 영수증 로컬 OCR
 
 작성 시각: 2026-12-04
 프로젝트 루트: `C:\Users\byelle\Desktop\project\안쓰는 프로젝트\temp-project`
@@ -99,8 +99,8 @@ frontend/
 ## 서버 및 프로세스
 
 - Next 개발 서버 종료됨(마지막 포트 3000).
-- FastAPI 서버는 Paddle 설치 전에 종료됨(포트 8000).
-- 확인 당시 포트 3000/8000 리스닝 및 `next dev`/`uvicorn`/`pip install` 작업 없음.
+- FastAPI 서버는 Paddle 설치 전에 종료됨(포트 18000).
+- 확인 당시 포트 3000/18000 리스닝 및 `next dev`/`uvicorn`/`pip install` 작업 없음.
 - 모델 가중치는 사용자 홈 `.paddlex/official_models`에 캐시됨. 저장소에 넣지 않습니다.
 
 ## Git/백업 주의
@@ -120,3 +120,4 @@ frontend/
 5. 기존 화면에 OCR 실행/재실행, DPI·입력 소스 선택, 영역 클릭/텍스트 강조, 낮은 confidence 표시, 복사, 편집 저장/원본 복구 UI를 연결합니다.
 6. 실제 정답 라벨로 한국어 상품명, 색상/옵션, 숫자, 손글씨, 마이너스, 표/구분선, 한 페이지 다중 영수증을 비교하고 정확도/속도/RSS/실패 사례를 기록합니다.
 7. `npm run build`, `npm run lint`, API 회귀 테스트를 실행합니다. AI 분석·상품 매칭·Excel 수정은 구현하지 않습니다.
+

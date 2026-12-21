@@ -53,7 +53,7 @@ Get-FileHash .\DongdaemunReceivingSetup.exe -Algorithm SHA256
 
 - 수동으로 `backend/app` 파일을 복사할 필요가 **없음**.
 - ImportError / `resolve_ocr_device` 오류 **없음**.
-- Agent bind = local `127.0.0.1:8000`.
+- Agent bind = local `127.0.0.1:18000`.
 - 기존 storage wipe 없음 (업데이트 PC의 경우 학습 데이터 유지).
 
 ## 실패 시

@@ -24,7 +24,7 @@ StoragePath = BackendPath / "storage"
 AgentPath = StoragePath / "agent"
 PairingStatePath = AgentPath / "pairing.json"
 
-APP_VERSION = "0.2.7"
+APP_VERSION = "0.2.9"
 
 # Windows Credential Manager target (Generic). Plaintext never lands in pairing.json.
 CRED_TARGET_NAME = "DongdaemunReceiving/AgentBearer"
@@ -45,15 +45,15 @@ LOCAL_UI_ORIGINS = frozenset(
         "http://127.0.0.1:4000",
         "http://localhost:4000",
         # Local Agent pairing HTML page served by the API itself.
-        "http://127.0.0.1:8000",
-        "http://localhost:8000",
+        "http://127.0.0.1:18000",
+        "http://localhost:18000",
     }
 )
 
 ALLOWED_LOOPBACK_HOSTS = frozenset(
     {
-        "127.0.0.1:8000",
-        "localhost:8000",
+        "127.0.0.1:18000",
+        "localhost:18000",
         "127.0.0.1",
         "localhost",
     }

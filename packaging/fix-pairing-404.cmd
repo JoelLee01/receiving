@@ -49,9 +49,9 @@ if exist "%~dp0show-pairing-code.ps1" copy /Y "%~dp0show-pairing-code.ps1" "%APP
 if exist "%~dp0show-pairing-code.bat" copy /Y "%~dp0show-pairing-code.bat" "%APPDIR%\show-pairing-code.bat" >nul
 if exist "%~dp0show-pairing-code.ps1" copy /Y "%~dp0show-pairing-code.ps1" "%APPDIR%\payload\DongdaemunReceiving\packaging\show-pairing-code.ps1" >nul
 
-echo [3/4] Stopping old Agent on port 8000...
+echo [3/4] Stopping old Agent on port 18000...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$conns=Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue; foreach($c in $conns){ $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.OwningProcess) -ErrorAction SilentlyContinue; if($p -and $p.CommandLine -match 'DongdaemunReceiving|uvicorn app.main:app'){ Write-Host ('Stopping PID '+$c.OwningProcess); taskkill /PID $c.OwningProcess /T /F | Out-Null } }"
+  "$conns=Get-NetTCPConnection -LocalPort 18000 -State Listen -ErrorAction SilentlyContinue; foreach($c in $conns){ $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.OwningProcess) -ErrorAction SilentlyContinue; if($p -and $p.CommandLine -match 'DongdaemunReceiving|uvicorn app.main:app'){ Write-Host ('Stopping PID '+$c.OwningProcess); taskkill /PID $c.OwningProcess /T /F | Out-Null } }"
 
 timeout /t 2 /nobreak >nul
 
@@ -65,11 +65,11 @@ start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -
 
 echo Waiting for Agent (up to 60 sec)...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$ok=$false; for($i=0;$i -lt 30;$i++){ try { $r=Invoke-WebRequest 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2; if($r.StatusCode -eq 200){ $ok=$true; break } } catch {} ; Start-Sleep 2 }; if($ok){ Write-Host 'HEALTH OK' } else { Write-Host 'HEALTH WAIT TIMEOUT' }"
+  "$ok=$false; for($i=0;$i -lt 30;$i++){ try { $r=Invoke-WebRequest 'http://127.0.0.1:18000/health' -UseBasicParsing -TimeoutSec 2; if($r.StatusCode -eq 200){ $ok=$true; break } } catch {} ; Start-Sleep 2 }; if($ok){ Write-Host 'HEALTH OK' } else { Write-Host 'HEALTH WAIT TIMEOUT' }"
 
 echo.
 echo Opening pairing page...
-start "" "http://127.0.0.1:8000/agent/pair"
+start "" "http://127.0.0.1:18000/agent/pair"
 echo.
 echo If browser still shows 404, wait 20 more seconds and press F5.
 echo.

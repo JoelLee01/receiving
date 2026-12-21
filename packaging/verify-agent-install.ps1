@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 if (-not $Root) {
   $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 }
-$Api = "http://127.0.0.1:8000"
+$Api = "http://127.0.0.1:18000"
 $Storage = Join-Path $Root "backend\storage"
 
 Write-Host "Root: $Root"

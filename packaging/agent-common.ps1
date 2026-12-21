@@ -2,6 +2,11 @@
 # Shared helpers for Setup install, update, and rollback.
 # Never deletes canonical storage.
 
+# Local OCR Agent API port. Keep in sync with packaging/start.ps1 and frontend/src/lib/api.ts.
+$script:AgentApiPort = 18000
+function Get-AgentApiPort { return [int]$script:AgentApiPort }
+function Get-AgentApiBase { return ("http://127.0.0.1:{0}" -f (Get-AgentApiPort)) }
+
 function Get-AgentAppDir {
   param([string]$AppDir = "")
   if ($AppDir) { return $AppDir }
@@ -205,7 +210,8 @@ function Stop-LocalAgentOnly {
   try {
     $lines = & netstat.exe -ano -p tcp 2>$null
     foreach ($line in $lines) {
-      if ($line -notmatch ':8000\s+.*LISTENING\s+(\d+)\s*$') { continue }
+      $portPat = (':{0}\s+.*LISTENING\s+(\d+)\s*$' -f (Get-AgentApiPort))
+      if ($line -notmatch $portPat) { continue }
       $opid = [int]$Matches[1]
       if ($protected.Contains($opid)) { continue }
       $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$opid" -ErrorAction SilentlyContinue
@@ -232,11 +238,22 @@ function Read-CurrentPointer([string]$AppDir) {
 }
 
 function Write-CurrentPointer {
-  param([string]$AppDir, [string]$Version, [string]$AppRoot, [string]$PreviousVersion = "")
+  param(
+    [string]$AppDir,
+    [string]$Version,
+    [string]$AppRoot,
+    [string]$PreviousVersion = "",
+    [string]$PreviousAppRoot = ""
+  )
+  if (-not $PSBoundParameters.ContainsKey("PreviousAppRoot")) {
+    $existing = Read-CurrentPointer $AppDir
+    if ($existing -and $existing.previousAppRoot) { $PreviousAppRoot = [string]$existing.previousAppRoot }
+  }
   $obj = [ordered]@{
     version = $Version
     appRoot = $AppRoot
     previousVersion = $PreviousVersion
+    previousAppRoot = $PreviousAppRoot
     updatedAt = (Get-Date).ToString("o")
   }
   $json = ($obj | ConvertTo-Json -Depth 4)
@@ -368,32 +385,109 @@ function Test-PayloadIntegrity([string]$VersionRoot) {
   }
 }
 
+function Test-OurLocalAgent {
+  param([string]$ExpectedVersion = "")
+  # /health alone is not enough. Other programs also answer /health.
+  # This Agent returns {"status":"ok"} and /api/agent/status with agent=true.
+  try {
+    $base = Get-AgentApiBase
+    $h = Invoke-RestMethod ($base + "/health") -TimeoutSec 3
+    if ([string]$h.status -ne "ok") { return $false }
+    $st = Invoke-RestMethod ($base + "/api/agent/status") -TimeoutSec 8
+    if (-not ($st.ok -and $st.agent -and $st.ocr_ready)) { return $false }
+    if ($ExpectedVersion -and ([string]$st.version -ne $ExpectedVersion)) { return $false }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Wait-AgentHealthy {
   param(
     [int]$Seconds = 180,
     [string]$ExpectedVersion = ""
   )
   for ($i = 1; $i -le $Seconds; $i++) {
-    try {
-      $h = Invoke-WebRequest "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 3
-      if ($h.StatusCode -eq 200) {
-        $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 15
-        $versionOk = (-not $ExpectedVersion) -or ([string]$st.version -eq $ExpectedVersion)
-        if ($st.ok -and $st.ocr_ready -and $versionOk) { return $true }
-      }
-    } catch { }
+    if (Test-OurLocalAgent -ExpectedVersion $ExpectedVersion) { return $true }
     Start-Sleep -Seconds 1
   }
   return $false
 }
 
-function Get-PreviousAgentStart([string]$AppDir) {
-  $ptr = Read-CurrentPointer $AppDir
-  if ($ptr -and $ptr.appRoot) {
-    $fromPtr = Join-Path ([string]$ptr.appRoot) "packaging\start.ps1"
-    if (Test-PathLong $fromPtr) { return $fromPtr }
-  }
-  $legacy = Join-Path $AppDir "payload\DongdaemunReceiving\packaging\start.ps1"
-  if (Test-PathLong $legacy) { return $legacy }
+function Get-AgentStartPath([string]$AppRoot) {
+  if (-not $AppRoot) { return $null }
+  $start = Join-Path $AppRoot "packaging\start.ps1"
+  if (Test-PathLong $start) { return $start }
   return $null
+}
+
+function Get-PreviousAgentStart([string]$AppDir) {
+  # Rollback target is the path that was current before this install.
+  # Do not fall back to payload or to a newly applied folder.
+  $ptr = Read-CurrentPointer $AppDir
+  if (-not $ptr -or -not $ptr.appRoot) { return $null }
+  return (Get-AgentStartPath ([string]$ptr.appRoot))
+}
+
+function Get-ListeningAgentProcess {
+  try {
+    $lines = & netstat.exe -ano -p tcp 2>$null
+    $portPat = (':{0}\s+.*LISTENING\s+(\d+)\s*$' -f (Get-AgentApiPort))
+    foreach ($line in $lines) {
+      if ($line -notmatch $portPat) { continue }
+      $opid = [int]$Matches[1]
+      if ($opid -le 0) { continue }
+      return (Get-CimInstance Win32_Process -Filter "ProcessId=$opid" -ErrorAction SilentlyContinue)
+    }
+  } catch { }
+  return $null
+}
+
+function Test-OurAgentCommandLine([string]$CommandLine) {
+  if (-not $CommandLine) { return $false }
+  return (
+    $CommandLine.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+    $CommandLine.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
+  )
+}
+
+function Assert-AgentPortAvailable {
+  param([string]$AppDir = "", [string]$LogPath = "")
+  # Abort before extract/start when another program already owns the Agent API port.
+  # Never kill the foreign process.
+  $port = Get-AgentApiPort
+  $proc = Get-ListeningAgentProcess
+  if (-not $proc) { return }
+  $cl = [string]$proc.CommandLine
+  if (Test-OurAgentCommandLine $cl) {
+    if ($LogPath) { Write-AgentLog $LogPath ("port {0} held by our Agent pid={1} — will replace during install" -f $port, $proc.ProcessId) }
+    return
+  }
+  $name = if ($proc.Name) { [string]$proc.Name } else { "unknown" }
+  $msg = "Port {0} is used by another program. pid={1} name={2}" -f $port, $proc.ProcessId, $name
+  if ($LogPath) {
+    Write-AgentLog $LogPath $msg
+    if ($cl) { Write-AgentLog $LogPath ("command: " + $cl) }
+    Write-AgentLog $LogPath ("OCR install stopped. Close that program or free port {0}, then try again." -f $port)
+  }
+  throw ($msg + $(if ($cl) { "; command=" + $cl } else { "" }))
+}
+
+function Test-AgentRunningFromRoot([string]$AppRoot) {
+  if (-not $AppRoot) { return $false }
+  $proc = Get-ListeningAgentProcess
+  if (-not $proc -or -not $proc.ExecutablePath) { return $false }
+  try {
+    $rootFull = [System.IO.Path]::GetFullPath($AppRoot).TrimEnd('\') + '\'
+    $exeFull = [System.IO.Path]::GetFullPath([string]$proc.ExecutablePath)
+  } catch {
+    return $false
+  }
+  return $exeFull.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-RollbackHealthy {
+  param([string]$AppRoot, [string]$ExpectedVersion = "", [int]$Seconds = 180)
+  if (-not (Wait-AgentHealthy -Seconds $Seconds -ExpectedVersion $ExpectedVersion)) { return $false }
+  return (Test-AgentRunningFromRoot $AppRoot)
 }

@@ -39,7 +39,7 @@ OCR/
 ## 런처 동작
 
 1. 기존 `packaging/runtime/*.pid`가 살아 있고 응답하면 **중복 기동 안 함**
-2. 백엔드 `uvicorn` 기동 → `GET http://127.0.0.1:8000/health` 성공 대기
+2. 백엔드 `uvicorn` 기동 → `GET http://127.0.0.1:18000/health` 성공 대기
 3. 프론트 standalone 기동 → `http://127.0.0.1:3000` 응답 대기
 4. 브라우저 자동 실행
 5. 실패 시 로그: `packaging/runtime/logs/*.err.log`

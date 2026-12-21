@@ -11,7 +11,7 @@ set ERR=%ERRORLEVEL%
 if not "%ERR%"=="0" (
   echo.
   echo Failed. See message box above, or open Chrome:
-  echo http://127.0.0.1:8000/agent/pair
+  echo http://127.0.0.1:18000/agent/pair
   echo.
   pause
 )

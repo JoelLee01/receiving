@@ -124,9 +124,13 @@ function Test-PortInUse([int]$Port) {
     return $null -ne (netstat -ano | Select-String -Pattern $pattern | Select-Object -First 1)
   }
 }
-foreach ($port in @(8000, 3000)) {
+foreach ($port in @(18000, 3000)) {
   if (Test-PortInUse -Port $port) {
-    Write-Warn "포트 $port 사용 중 — start 전 stop.bat 실행을 권장합니다."
+    if ($port -eq 18000) {
+      Write-Warn "포트 $port (OCR Agent API) 사용 중 — start 전 해당 프로그램을 종료하세요. 강제 종료하지 않습니다."
+    } else {
+      Write-Warn "포트 $port 사용 중 — start 전 stop.bat 실행을 권장합니다."
+    }
   }
 }
 

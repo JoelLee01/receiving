@@ -34,7 +34,9 @@ if (-not $BindMode) {
 if ($BindMode -ne "lan") { $BindMode = "local" }
 $env:SAIP_BIND_MODE = $BindMode
 $BindHost = if ($BindMode -eq "lan") { "0.0.0.0" } else { "127.0.0.1" }
-$ApiUrl = "http://127.0.0.1:8000"
+# Keep in sync with packaging/agent-common.ps1 and frontend/src/lib/api.ts.
+$AgentApiPort = 18000
+$ApiUrl = "http://127.0.0.1:$AgentApiPort"
 $UiUrl = "http://127.0.0.1:3000"
 $HealthUrl = "$ApiUrl/health"
 
@@ -56,13 +58,20 @@ function Get-LanIPv4 {
   return $null
 }
 $LanIp = Get-LanIPv4
-$LanApiUrl = if ($LanIp) { "http://${LanIp}:8000" } else { $null }
+$LanApiUrl = if ($LanIp) { "http://${LanIp}:$AgentApiPort" } else { $null }
 $LanUiUrl = if ($LanIp) { "http://${LanIp}:3000" } else { $null }
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $LogDir | Out-Null
 
 function Write-Info([string]$Message) { Write-Host "[INFO] $Message" }
-function Write-Err([string]$Message) { Write-Host "[ERROR] $Message" -ForegroundColor Red }
+function Write-Err([string]$Message) {
+  Write-Host "[ERROR] $Message" -ForegroundColor Red
+  try {
+    if ($LogDir) {
+      Add-Content -LiteralPath (Join-Path $LogDir "start.err.log") -Value ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $Message) -Encoding UTF8
+    }
+  } catch { }
+}
 
 # Prefer bundled runtimes (do not modify system Python/Node).
 # Prevent embeddable Python from picking up %APPDATA%\Python user site packages.
@@ -143,21 +152,131 @@ function Get-ListeningPid([int]$Port) {
     $connections = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop
     $owned = $connections | Where-Object { $_.OwningProcess -gt 0 } | Select-Object -First 1
     if ($owned) { return [int]$owned.OwningProcess }
-  } catch {
+  } catch { }
+  try {
     # Fallback for environments without Get-NetTCPConnection permission.
     $pattern = ":{0}\s+.*LISTENING\s+(\d+)" -f $Port
-    $line = netstat -ano | Select-String -Pattern $pattern | Select-Object -First 1
+    $line = netstat -ano 2>$null | Select-String -Pattern $pattern | Select-Object -First 1
     if ($line -and $line.Matches.Count -gt 0) {
       return [int]$line.Matches[0].Groups[1].Value
     }
-  }
+  } catch { }
   return $null
 }
 
+function Test-LocalPortOpen([int]$Port) {
+  if (Get-ListeningPid -Port $Port) { return $true }
+  $client = $null
+  try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $async = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+    if ($async.AsyncWaitHandle.WaitOne(500) -and $client.Connected) { return $true }
+  } catch {
+  } finally {
+    if ($client) { try { $client.Close() } catch { } }
+  }
+  return $false
+}
+
+function Get-PackageAgentVersion {
+  $sec = Join-Path $Backend "app\agent_security.py"
+  if (-not (Test-Path -LiteralPath $sec)) { return "" }
+  $text = Get-Content -LiteralPath $sec -Raw -ErrorAction SilentlyContinue
+  if ($text -match 'APP_VERSION\s*=\s*"([^"]+)"') { return $Matches[1] }
+  return ""
+}
+
+function Test-OurLocalAgent {
+  param([string]$ExpectedVersion = "")
+  try {
+    $h = Invoke-RestMethod ("http://127.0.0.1:{0}/health" -f $AgentApiPort) -TimeoutSec 3
+    if ([string]$h.status -ne "ok") { return $false }
+    $st = Invoke-RestMethod ("http://127.0.0.1:{0}/api/agent/status" -f $AgentApiPort) -TimeoutSec 8
+    if (-not ($st.ok -and $st.agent -and $st.ocr_ready)) { return $false }
+    if ($ExpectedVersion -and ([string]$st.version -ne $ExpectedVersion)) { return $false }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+function Get-PortOwner([int]$Port) {
+  $listenPid = Get-ListeningPid -Port $Port
+  if (-not $listenPid) { return $null }
+  $proc = $null
+  try {
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenPid" -ErrorAction SilentlyContinue
+  } catch { }
+  return [pscustomobject]@{
+    Pid = $listenPid
+    Name = $(if ($proc) { [string]$proc.Name } else { "" })
+    CommandLine = $(if ($proc) { [string]$proc.CommandLine } else { "" })
+    Path = $(if ($proc) { [string]$proc.ExecutablePath } else { "" })
+  }
+}
+
+function Test-OurAgentProcess($Owner) {
+  # Path alone is not enough. Another program can run the bundled python.exe.
+  # If the command line cannot be read, do not treat the process as our Agent
+  # and do not kill it.
+  if (-not $Owner) { return $false }
+  $cl = [string]$Owner.CommandLine
+  if (-not $cl) { return $false }
+  return (
+    $cl.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+    $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
+  )
+}
+
+function Write-PortConflict([int]$Port, $Owner) {
+  $pidText = "unknown"
+  $nameText = "unknown"
+  if ($Owner -and $Owner.Pid) { $pidText = [string]$Owner.Pid }
+  if ($Owner -and $Owner.Name) { $nameText = [string]$Owner.Name }
+  Write-Err ("Port {0} is used by another program. pid={1} name={2}" -f $Port, $pidText, $nameText)
+  if ($Owner -and $Owner.CommandLine) { Write-Err ("command: " + $Owner.CommandLine) }
+  Write-Err ("OCR Agent was not started. Close that program or free port {0}, then try again." -f $Port)
+}
+
 function Ensure-NotDuplicate([string]$PidFile, [string]$MetaFile, [string]$HealthCheckUrl, [int]$Port, [string]$Label) {
-  # Only skip when the service actually answers. A leftover pid without /health
-  # (or without a listening port) must be killed and restarted — otherwise UI never starts.
-  if ($HealthCheckUrl -and (Test-HttpOk -Url $HealthCheckUrl)) {
+  # UI keeps the previous HTTP check. Agent identity applies only to the API port.
+  if ($Port -ne $AgentApiPort) {
+    if ($HealthCheckUrl -and (Test-HttpOk -Url $HealthCheckUrl)) {
+      $listenPid = Get-ListeningPid -Port $Port
+      if ($listenPid) {
+        Set-Content -Path $PidFile -Value $listenPid -Encoding ascii
+        Save-ProcessMeta -Path $MetaFile -ProcessId $listenPid -Kind $Label.ToLower() -CommandLine "adopted-listening-pid"
+        Write-Info "$Label already healthy on port $Port (pid $listenPid) — skip start"
+      } else {
+        Write-Info "$Label already healthy — skip start"
+      }
+      return $true
+    }
+
+    $existingUi = Read-PidFile -Path $PidFile
+    if ($null -ne $existingUi) {
+      if (Test-PidAlive -ProcessId $existingUi) {
+        Write-Info "$Label pid $existingUi is up but not healthy — stopping before restart"
+        try { & taskkill.exe /PID $existingUi /T /F | Out-Null } catch { }
+        Start-Sleep -Milliseconds 500
+      } else {
+        Write-Info "Stale $Label pid $existingUi removed"
+      }
+      Remove-Item -Force -ErrorAction SilentlyContinue $PidFile, $MetaFile
+    }
+    $uiListenPid = Get-ListeningPid -Port $Port
+    if ($uiListenPid) {
+      Write-Info "$Label port $Port still held by pid $uiListenPid — stopping before restart"
+      try { & taskkill.exe /PID $uiListenPid /T /F | Out-Null } catch { }
+      Start-Sleep -Milliseconds 500
+    }
+    return $false
+  }
+
+  # Skip only when this OCR Agent is already serving the expected version.
+  # HTTP 200 on /health is not enough. Other programs also answer /health.
+  $expected = Get-PackageAgentVersion
+  if (Test-OurLocalAgent -ExpectedVersion $expected) {
     $listenPid = Get-ListeningPid -Port $Port
     if ($listenPid) {
       Set-Content -Path $PidFile -Value $listenPid -Encoding ascii
@@ -169,22 +288,43 @@ function Ensure-NotDuplicate([string]$PidFile, [string]$MetaFile, [string]$Healt
     return $true
   }
 
+  if (Test-LocalPortOpen -Port $Port) {
+    $owner = Get-PortOwner -Port $Port
+    if (-not (Test-OurAgentProcess $owner)) {
+      Write-PortConflict -Port $Port -Owner $owner
+      exit 1
+    }
+  }
+
   $existing = Read-PidFile -Path $PidFile
   if ($null -ne $existing) {
     if (Test-PidAlive -ProcessId $existing) {
-      Write-Info "$Label pid $existing is up but not healthy — stopping before restart"
-      try { & taskkill.exe /PID $existing /T /F | Out-Null } catch { }
-      Start-Sleep -Milliseconds 500
+      $existingProc = Get-CimInstance Win32_Process -Filter "ProcessId=$existing" -ErrorAction SilentlyContinue
+      $existingOwner = [pscustomobject]@{
+        Pid = $existing
+        Name = $(if ($existingProc) { [string]$existingProc.Name } else { "" })
+        CommandLine = $(if ($existingProc) { [string]$existingProc.CommandLine } else { "" })
+        Path = $(if ($existingProc) { [string]$existingProc.ExecutablePath } else { "" })
+      }
+      if (Test-OurAgentProcess $existingOwner) {
+        Write-Info "$Label pid $existing is up but not the expected Agent — stopping before restart"
+        try { & taskkill.exe /PID $existing /T /F | Out-Null } catch { }
+        Start-Sleep -Milliseconds 500
+      }
     } else {
       Write-Info "Stale $Label pid $existing removed"
     }
     Remove-Item -Force -ErrorAction SilentlyContinue $PidFile, $MetaFile
   }
 
-  $listenPid = Get-ListeningPid -Port $Port
-  if ($listenPid) {
-    Write-Info "$Label port $Port still held by pid $listenPid — stopping before restart"
-    try { & taskkill.exe /PID $listenPid /T /F | Out-Null } catch { }
+  if (Test-LocalPortOpen -Port $Port) {
+    $owner = Get-PortOwner -Port $Port
+    if (-not (Test-OurAgentProcess $owner)) {
+      Write-PortConflict -Port $Port -Owner $owner
+      exit 1
+    }
+    Write-Info "$Label port $Port still held by our Agent pid $($owner.Pid) — stopping before restart"
+    try { & taskkill.exe /PID $owner.Pid /T /F | Out-Null } catch { }
     Start-Sleep -Milliseconds 500
   }
   return $false
@@ -210,12 +350,12 @@ Write-Info "Bind mode: $BindMode ($BindHost)"
 Write-Info "User data (preserved on update): $StoragePath"
 
 # --- Backend ---
-$apiAlready = Ensure-NotDuplicate -PidFile $ApiPidFile -MetaFile $ApiMetaFile -HealthCheckUrl $HealthUrl -Port 8000 -Label "API"
+$apiAlready = Ensure-NotDuplicate -PidFile $ApiPidFile -MetaFile $ApiMetaFile -HealthCheckUrl $HealthUrl -Port $AgentApiPort -Label "API"
 if (-not $apiAlready) {
-  Write-Info "Starting FastAPI on ${BindHost}:8000 (LAN reachable)"
+  Write-Info "Starting FastAPI on ${BindHost}:$AgentApiPort (LAN reachable)"
   $apiLog = Join-Path $LogDir "api.log"
   $apiErr = Join-Path $LogDir "api.err.log"
-  $apiArgs = "-m uvicorn app.main:app --host $BindHost --port 8000"
+  $apiArgs = "-m uvicorn app.main:app --host $BindHost --port $AgentApiPort"
   $apiProc = Start-Process `
     -FilePath $Python `
     -ArgumentList $apiArgs `
@@ -229,17 +369,26 @@ if (-not $apiAlready) {
   Write-Info "API start pid $($apiProc.Id)"
 }
 
-if (-not (Wait-HttpOk -Url $HealthUrl -Attempts 45 -DelaySec 1 -Label "API health")) {
-  Write-Err "API health check failed: $HealthUrl"
+$expectedVersion = Get-PackageAgentVersion
+$agentReady = $false
+# OCR warmup finishes before /health answers. Slow PCs can need more than 45s.
+$readyDeadline = (Get-Date).AddSeconds(180)
+while ((Get-Date) -lt $readyDeadline) {
+  if (Test-OurLocalAgent -ExpectedVersion $expectedVersion) { $agentReady = $true; break }
+  Start-Sleep -Seconds 1
+}
+if (-not $agentReady) {
+  Write-Err "API health check failed: Agent status/version did not become ready"
   Write-Err "See logs: $LogDir\api.err.log"
   exit 1
 }
+Write-Info "API Agent ready version=$expectedVersion"
 
 # Prefer the listening PID so stop.bat always kills the real server process.
-$apiListenPid = Get-ListeningPid -Port 8000
+$apiListenPid = Get-ListeningPid -Port $AgentApiPort
 if ($apiListenPid) {
   Set-Content -Path $ApiPidFile -Value $apiListenPid -Encoding ascii
-  Save-ProcessMeta -Path $ApiMetaFile -ProcessId $apiListenPid -Kind "api" -CommandLine "uvicorn app.main:app --host $BindHost --port 8000"
+  Save-ProcessMeta -Path $ApiMetaFile -ProcessId $apiListenPid -Kind "api" -CommandLine "uvicorn app.main:app --host $BindHost --port $AgentApiPort"
   Write-Info "API listening pid $apiListenPid"
 }
 

@@ -66,7 +66,11 @@ try {
     "packaging/show-pairing-code.ps1",
     "vendor/paddlex-models/PP-OCRv5_mobile_det/"
   )) {
-    $hit = $z.Entries | Where-Object { $_.FullName -replace '\\','/' -like ("*" + $marker) } | Select-Object -First 1
+    $markerNorm = ($marker -replace '\\', '/').TrimEnd('/')
+    $hit = $z.Entries | Where-Object {
+      $name = $_.FullName -replace '\\', '/'
+      ($name -like ("*" + $markerNorm)) -or ($name -like ("*" + $markerNorm + "/*"))
+    } | Select-Object -First 1
     if (-not $hit) { $failed += "missing marker: $marker" }
   }
 }

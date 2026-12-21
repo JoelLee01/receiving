@@ -41,7 +41,7 @@ $StagePack = Join-Path $Stage "packaging"
 @(
   "start.ps1","stop.ps1","install.ps1","install-autostart.ps1","install-autostart.bat",
   "uninstall-autostart.ps1","uninstall-autostart.bat","show-pairing-code.ps1","show-pairing-code.bat",
-  "create-desktop-shortcut.ps1","TOKEN_STORAGE.md"
+  "create-desktop-shortcut.ps1","TOKEN_STORAGE.md","agent-common.ps1","open-lan-firewall.ps1"
 ) | ForEach-Object {
   $src = Join-Path $PackagingDir $_
   if (Test-Path $src) { Copy-Item $src (Join-Path $StagePack $_) -Force }

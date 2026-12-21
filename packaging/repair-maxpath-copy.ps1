@@ -151,7 +151,7 @@ L "AppDir start.ps1 launcher written"
 L "Starting Agent…"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -ApiOnly -NoBrowser -BindMode local
 try {
-  $r = Invoke-WebRequest "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 8
+  $r = Invoke-WebRequest "http://127.0.0.1:18000/health" -UseBasicParsing -TimeoutSec 8
   L ("HEALTH=" + $r.StatusCode)
 } catch {
   L ("HEALTH FAIL: " + $_.Exception.Message)

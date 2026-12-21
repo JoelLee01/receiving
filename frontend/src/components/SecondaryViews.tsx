@@ -909,7 +909,7 @@ export function SettingsView({
           <li>
             <strong>실행 방식</strong>
             <p>
-              portable ZIP(v0.2) 기준: 번들 Python·Node·PaddleOCR로 FastAPI(:8000) + UI(:3000)을 기동합니다. 외부
+              portable ZIP(v0.2) 기준: 번들 Python·Node·PaddleOCR로 FastAPI(:18000) + UI(:3000)을 기동합니다. 외부
               서버에 OCR을 올리지 않습니다.
             </p>
           </li>

@@ -54,8 +54,10 @@ $skipped = 0
 $invalid = [System.IO.Path]::GetInvalidFileNameChars()
 
 function Get-SafeZipRelative([string]$FullName) {
+  $norm = $FullName -replace '\\', '/'
+  $isDir = $norm.EndsWith('/')
   $segments = @()
-  foreach ($raw in ($FullName -split '[/\\]')) {
+  foreach ($raw in ($norm -split '/')) {
     if ([string]::IsNullOrEmpty($raw)) { continue }
     if ($raw -eq '.' -or $raw -eq '..') { throw "Unsafe zip path: $FullName" }
     $safe = $raw
@@ -64,7 +66,9 @@ function Get-SafeZipRelative([string]$FullName) {
     if ([string]::IsNullOrEmpty($safe)) { $safe = '_' }
     $segments += $safe
   }
-  return ($segments -join '/')
+  $joined = ($segments -join '/')
+  if ($isDir -and $joined) { return ($joined + '/') }
+  return $joined
 }
 
 $zin = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $SourceZip).Path)

@@ -3,7 +3,7 @@
 ## Why not HttpOnly cookies alone
 
 The operations UI is served from `https://ocr-receiving.vercel.app`.
-The Local OCR Agent listens on `http://127.0.0.1:8000`.
+The Local OCR Agent listens on `http://127.0.0.1:18000`.
 
 An HttpOnly cookie set by the agent would be scoped to `127.0.0.1` and is
 **not** sent automatically on credentialed cross-origin requests from Vercel
@@ -28,7 +28,7 @@ without a shared-site cookie architecture that loopback cannot provide.
 `POST /api/agent/session/restore` (no Bearer):
 
 - Requires `Origin: https://ocr-receiving.vercel.app`
-- Requires loopback `Host` (`127.0.0.1:8000` / `localhost:8000`)
+- Requires loopback `Host` (`127.0.0.1:18000` / `localhost:18000`)
 - Reads Credential Manager, verifies against `token_hash`, returns plaintext once
 - Rate-limited with the same pairing failure lockout
 

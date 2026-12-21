@@ -1,8 +1,8 @@
 ﻿#Requires -Version 5.1
 # Open the local pairing page (no terminal workflow for staff).
 $ErrorActionPreference = "Continue"
-$PairUrl = "http://127.0.0.1:8000/agent/pair"
-$HealthUrl = "http://127.0.0.1:8000/health"
+$PairUrl = "http://127.0.0.1:18000/agent/pair"
+$HealthUrl = "http://127.0.0.1:18000/health"
 
 function Write-Step([string]$Message) {
   Write-Host ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $Message)
@@ -86,13 +86,13 @@ if (-not $healthy) {
 }
 
 if (-not $healthy) {
-  Show-Warn "Local Agent is not running.`n`n1) Click desktop '동대문 사입입고 Agent'`n2) Wait about 30 seconds`n3) Click pairing shortcut again`n`nOr open Chrome and go to:`nhttp://127.0.0.1:8000/agent/pair"
+  Show-Warn "Local Agent is not running.`n`n1) Click desktop '동대문 사입입고 Agent'`n2) Wait about 30 seconds`n3) Click pairing shortcut again`n`nOr open Chrome and go to:`nhttp://127.0.0.1:18000/agent/pair"
   exit 1
 }
 
 Write-Step "Checking pairing page..."
 if (-not (Test-UrlQuick $PairUrl 5)) {
-  Show-Warn "Agent is up but pairing page is missing.`nOpen Chrome and try:`nhttp://127.0.0.1:8000/agent/pair`n`nIf 404, re-run Setup repair / agent patch."
+  Show-Warn "Agent is up but pairing page is missing.`nOpen Chrome and try:`nhttp://127.0.0.1:18000/agent/pair`n`nIf 404, re-run Setup repair / agent patch."
   exit 1
 }
 

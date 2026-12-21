@@ -51,8 +51,8 @@ if (Test-Path -LiteralPath $ocr) {
 }
 if (Test-Path -LiteralPath $sec) {
   $secText = Get-Content -LiteralPath $sec -Raw -ErrorAction SilentlyContinue
-  if ($secText -notmatch 'APP_VERSION\s*=\s*"0\.2\.7"') {
-    Write-Host "[WARN] agent_security APP_VERSION is not 0.2.7 (check intentionally)" -ForegroundColor Yellow
+  if ($secText -notmatch 'APP_VERSION\s*=\s*"0\.2\.9"') {
+    Write-Host "[WARN] agent_security APP_VERSION is not 0.2.9 (check intentionally)" -ForegroundColor Yellow
   }
 }
 

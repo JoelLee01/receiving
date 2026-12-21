@@ -1,4 +1,4 @@
-# 동대문 사입 입고 관리 시스템
+﻿# 동대문 사입 입고 관리 시스템
 
 ## 프로젝트 개요
 
@@ -19,12 +19,12 @@ npm run dev
 cd backend
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 18000
 ```
 
-상태 확인 API는 <http://localhost:8000/health>이며, API 문서는 <http://localhost:8000/docs>에서 확인할 수 있습니다.
+상태 확인 API는 <http://localhost:18000/health>이며, API 문서는 <http://localhost:18000/docs>에서 확인할 수 있습니다.
 
-macOS/Linux에서는 가상환경 생성 후 활성화하고 `pip install -r requirements.txt`, `uvicorn app.main:app --reload --port 8000`을 실행하면 됩니다.
+macOS/Linux에서는 가상환경 생성 후 활성화하고 `pip install -r requirements.txt`, `uvicorn app.main:app --reload --port 18000`을 실행하면 됩니다.
 
 ## 현재 설치된 범위
 
@@ -70,14 +70,14 @@ npm run dev
 cd backend
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 18000
 ```
 
 - 작업대: <http://localhost:3000>
-- FastAPI 문서: <http://127.0.0.1:8000/docs>
-- 상태 확인: <http://127.0.0.1:8000/health>
+- FastAPI 문서: <http://127.0.0.1:18000/docs>
+- 상태 확인: <http://127.0.0.1:18000/health>
 
-macOS/Linux에서는 백엔드 가상환경을 `python3 -m venv .venv`로 만들고 `source .venv/bin/activate`, `pip install -r requirements.txt`, `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` 순서로 실행합니다.
+macOS/Linux에서는 백엔드 가상환경을 `python3 -m venv .venv`로 만들고 `source .venv/bin/activate`, `pip install -r requirements.txt`, `uvicorn app.main:app --reload --host 127.0.0.1 --port 18000` 순서로 실행합니다.
 
 ## 사용 흐름
 
@@ -89,3 +89,4 @@ macOS/Linux에서는 백엔드 가상환경을 `python3 -m venv .venv`로 만들
 ## 현재 범위
 
 그레이스케일, 명암 대비, 노이즈 제거, 선명도 개선, 기울기 보정, 이진화를 선택적으로 적용합니다. 입력 이미지는 수정하지 않고 결과를 별도 폴더에 저장합니다. 현재 워크스페이스에는 거래처 PDF 샘플이 없어 합성 PDF로 기능을 검증했으며, 실제 6종 영수증은 작업대에서 업로드해 비교해야 합니다.
+
