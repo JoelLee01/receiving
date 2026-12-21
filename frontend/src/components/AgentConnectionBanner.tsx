@@ -34,11 +34,14 @@ export default function AgentConnectionBanner({ connection, onPaired }: Props) {
   const phase = connection.phase;
   const version = connection.agent?.version;
   const agentStarting = phase === "agent_starting";
+  // New PCs often land in agent_starting for ~90s before "unreachable".
+  // Always offer Setup download there so BE/new PCs are not stuck without an installer.
   const showInstall =
     phase === "not_installed_or_unreachable" ||
     phase === "update_available" ||
     phase === "running_unpaired" ||
-    phase === "checking";
+    phase === "checking" ||
+    phase === "agent_starting";
 
   async function submitPairing(event: React.FormEvent) {
     event.preventDefault();
@@ -92,7 +95,8 @@ export default function AgentConnectionBanner({ connection, onPaired }: Props) {
           ) : null}
           {agentStarting ? (
             <span className="saip-agent-hint">
-              로그인 시 Agent가 자동 실행됩니다. 연결될 때까지 이 페이지를 열어 두세요.
+              이 PC에 Agent가 이미 설치돼 있으면 로그인 후 자동 실행을 잠시 기다리세요. 처음
+              쓰는 PC라면 아래 Setup을 설치하세요.
             </span>
           ) : null}
           {!agentUp && !agentStarting ? (
