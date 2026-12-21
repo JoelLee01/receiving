@@ -1,0 +1,9 @@
+dist
+**/*.zip
+**/*.exe
+.venv
+backend/.venv
+**/node_modules
+.git
+backend/storage
+**/.next
