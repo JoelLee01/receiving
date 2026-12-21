@@ -21,7 +21,7 @@ const RAW_API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000"
 /** Build-time / SSR default. Prefer `getApiBase()` in browser code. */
 export const API_BASE = RAW_API_BASE;
 
-export const APP_VERSION = "0.2.6";
+export const APP_VERSION = "0.2.7";
 export const OPERATIONS_HOST = "ocr-receiving.vercel.app";
 export const OPERATIONS_ORIGIN = `https://${OPERATIONS_HOST}`;
 export const AGENT_TOKEN_KEY = "saip.agentToken";

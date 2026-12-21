@@ -125,25 +125,81 @@ function Get-InstallVersionRoot([string]$AppDir, [string]$Version) {
   return $short
 }
 
+function Get-ProtectedInstallerPids {
+  # Never stop Setup, the install/update PowerShell, or their ancestors.
+  $ids = New-Object 'System.Collections.Generic.HashSet[int]'
+  $walk = [int]$PID
+  for ($i = 0; $i -lt 16 -and $walk -gt 0; $i++) {
+    [void]$ids.Add($walk)
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$walk" -ErrorAction SilentlyContinue
+    if (-not $proc) { break }
+    $parent = [int]$proc.ParentProcessId
+    if ($parent -le 0 -or $parent -eq $walk) { break }
+    $walk = $parent
+  }
+  try {
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
+      $name = [string]$_.Name
+      $cl = [string]$_.CommandLine
+      $protect = $false
+      if ($name -and $name.Equals("DongdaemunReceivingSetup.exe", [StringComparison]::OrdinalIgnoreCase)) { $protect = $true }
+      if ($cl) {
+        foreach ($marker in @("DongdaemunReceivingSetup", "install-from-setup.ps1", "update-agent.ps1")) {
+          if ($cl.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $protect = $true; break }
+        }
+      }
+      if ($protect) { [void]$ids.Add([int]$_.ProcessId) }
+    }
+  } catch { }
+  return ,$ids
+}
+
+function Test-LocalAgentStopTarget {
+  param(
+    $Proc,
+    [string]$AppFull,
+    $Protected
+  )
+  if (-not $Proc) { return $false }
+  $procId = [int]$Proc.ProcessId
+  if ($procId -le 0) { return $false }
+  if ($Protected -and $Protected.Contains($procId)) { return $false }
+  $name = [string]$Proc.Name
+  $cl = [string]$Proc.CommandLine
+  $exe = [string]$Proc.ExecutablePath
+  if ($name -and $name.Equals("DongdaemunReceivingSetup.exe", [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  if ($cl) {
+    foreach ($marker in @("DongdaemunReceivingSetup", "install-from-setup.ps1", "update-agent.ps1")) {
+      if ($cl.IndexOf($marker, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
+    }
+  }
+  $isPython = $name -and (
+    $name.Equals("python.exe", [StringComparison]::OrdinalIgnoreCase) -or
+    $name.Equals("pythonw.exe", [StringComparison]::OrdinalIgnoreCase)
+  )
+  if (-not $isPython) { return $false }
+  if ($cl -and $cl.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+      $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  if ($AppFull -and $exe -and $exe.StartsWith($AppFull, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  if ($AppFull -and $cl -and $cl.IndexOf($AppFull, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+      $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  return $false
+}
+
 function Stop-LocalAgentOnly {
   param([string]$AppDir = "")
-  # Stop only our Agent. Never taskkill every python.exe on the PC.
+  # Stop only our Agent. Never taskkill Setup, the installer, or every python.exe.
   $pids = New-Object System.Collections.Generic.List[int]
   $appFull = ""
   if ($AppDir) {
     try { $appFull = [System.IO.Path]::GetFullPath($AppDir) } catch { $appFull = $AppDir }
   }
+  $protected = Get-ProtectedInstallerPids
   try {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
-      $cl = [string]$_.CommandLine
-      $exe = [string]$_.ExecutablePath
-      $ours = $false
-      if ($cl -and $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
-      if ($cl -and $cl.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-          $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
-      if ($appFull -and $exe -and $exe.StartsWith($appFull, [StringComparison]::OrdinalIgnoreCase)) { $ours = $true }
-      if ($appFull -and $cl -and $cl.IndexOf($appFull, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
-      if ($ours) { [void]$pids.Add([int]$_.ProcessId) }
+      if (Test-LocalAgentStopTarget -Proc $_ -AppFull $appFull -Protected $protected) {
+        [void]$pids.Add([int]$_.ProcessId)
+      }
     }
   } catch { }
   try {
@@ -151,19 +207,15 @@ function Stop-LocalAgentOnly {
     foreach ($line in $lines) {
       if ($line -notmatch ':8000\s+.*LISTENING\s+(\d+)\s*$') { continue }
       $opid = [int]$Matches[1]
+      if ($protected.Contains($opid)) { continue }
       $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$opid" -ErrorAction SilentlyContinue
-      $cl = [string]$proc.CommandLine
-      $exe = [string]$proc.ExecutablePath
-      if (($cl -and (
-            $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-            $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
-          )) -or ($appFull -and $exe -and $exe.StartsWith($appFull, [StringComparison]::OrdinalIgnoreCase))) {
+      if (Test-LocalAgentStopTarget -Proc $proc -AppFull $appFull -Protected $protected) {
         [void]$pids.Add($opid)
       }
     }
   } catch { }
   foreach ($procId in ($pids | Select-Object -Unique)) {
-    if ($procId -le 0 -or $procId -eq $PID) { continue }
+    if ($procId -le 0 -or $protected.Contains([int]$procId)) { continue }
     cmd.exe /c "taskkill /F /PID $procId /T >nul 2>&1" | Out-Null
   }
   Start-Sleep -Seconds 2

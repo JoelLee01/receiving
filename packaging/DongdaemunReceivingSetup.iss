@@ -2,10 +2,10 @@
 ; Build: ISCC.exe packaging\DongdaemunReceivingSetup.iss
 
 #define MyAppName "동대문 사입입고 Local Agent"
-#define MyAppVersion "0.2.6"
+#define MyAppVersion "0.2.7"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.6.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.7.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}
@@ -21,6 +21,10 @@ Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
+; Per-user install starts the Agent, which must follow the storage junction.
+; Inno Setup 6.7 RedirectionGuard is inherited when PrivilegesRequired=lowest
+; and blocks junctions created by this non-elevated Setup (WinError 448).
+RedirectionGuard=no
 CloseApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
