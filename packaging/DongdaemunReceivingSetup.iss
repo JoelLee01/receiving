@@ -2,10 +2,10 @@
 ; Build: ISCC.exe packaging\DongdaemunReceivingSetup.iss
 
 #define MyAppName "동대문 사입입고 Local Agent"
-#define MyAppVersion "0.2.4"
+#define MyAppVersion "0.2.5"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.4.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.5.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}
@@ -56,6 +56,8 @@ var
   ResultCode: Integer;
   AppDir: String;
   LogPath: String;
+  FailPath: String;
+  FailText: AnsiString;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -73,7 +75,13 @@ begin
     end;
     if ResultCode <> 0 then
     begin
-      MsgBox('설치가 완료되지 않았습니다.'#13#10'로그: ' + LogPath, mbError, MB_OK);
+      FailPath := AppDir + '\logs\last-fail.txt';
+      FailText := '';
+      if FileExists(FailPath) then
+        LoadStringFromFile(FailPath, FailText);
+      if FailText = '' then
+        FailText := '자세한 원인은 로그 파일을 확인하세요.';
+      MsgBox('설치가 완료되지 않았습니다.'#13#10#13#10 + FailText + #13#10#13#10'로그: ' + LogPath + #13#10'바탕화면: DongdaemunReceiving-install-log.txt', mbError, MB_OK);
       Abort;
     end;
   end;

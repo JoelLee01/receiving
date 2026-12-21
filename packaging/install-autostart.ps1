@@ -56,13 +56,26 @@ $principal = New-ScheduledTaskPrincipal `
   -RunLevel Limited
 
 # -Force replaces any prior registration (no duplicate tasks).
-Register-ScheduledTask `
-  -TaskName $TaskName `
-  -Action $action `
-  -Trigger $trigger `
-  -Settings $settings `
-  -Principal $principal `
-  -Force | Out-Null
+# Server 2019 sometimes rejects the ScheduledTasks cmdlet; schtasks is the fallback.
+$registered = $false
+try {
+  Register-ScheduledTask `
+    -TaskName $TaskName `
+    -Action $action `
+    -Trigger $trigger `
+    -Settings $settings `
+    -Principal $principal `
+    -Force | Out-Null
+  $registered = $true
+} catch {
+  Write-Host ("[WARN] Register-ScheduledTask failed: " + $_.Exception.Message)
+}
+if (-not $registered) {
+  $tr = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`" -NoBrowser -BindMode $BindMode"
+  if ($ApiOnly) { $tr += " -ApiOnly" }
+  & schtasks.exe /Create /TN $TaskName /SC ONLOGON /RL LIMITED /F /TR $tr | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "autostart registration failed" }
+}
 
 Write-Host "[OK] 자동 시작 등록: $TaskName"
 Write-Host "  로그인 시 API 기동 (BindMode=$BindMode)"

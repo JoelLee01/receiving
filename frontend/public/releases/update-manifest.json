@@ -1,10 +1,10 @@
 {
-    "latestVersion":  "0.2.4",
+    "latestVersion":  "0.2.5",
     "patch":  {
-                  "sizeBytes":  193368,
-                  "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.4-agent/DongdaemunReceivingAgentPatch-v0.2.4.zip",
-                  "sha256":  "1d56070c6a23842e12c9390aa844d6063f298b810f8a05cafb6eeb14715cf5c4",
-                  "fileName":  "DongdaemunReceivingAgentPatch-v0.2.4.zip"
+                  "sizeBytes":  195040,
+                  "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.5-agent/DongdaemunReceivingAgentPatch-v0.2.5.zip",
+                  "sha256":  "2791c81abfb8de33ee4eba222b27997276a9fcd54cef17858c2d3ccb825df790",
+                  "fileName":  "DongdaemunReceivingAgentPatch-v0.2.5.zip"
               },
     "files":  [
                   {
@@ -12,7 +12,7 @@
                       "path":  "backend/app/agent_middleware.py"
                   },
                   {
-                      "sha256":  "14a97ebaaa7d6b2d1077903eb85b3ba29b7ccc8fc41f9a5213fa735989e1edf1",
+                      "sha256":  "c9b7ece7a2a24ba8f4aee0bb6f274412aed36991892482b1f33cda72338f758d",
                       "path":  "backend/app/agent_security.py"
                   },
                   {
@@ -156,6 +156,6 @@
                       "path":  "backend/app/zip_ingest.py"
                   }
               ],
-    "publishedAt":  "2026-12-21T00:31:55.9642752Z",
+    "publishedAt":  "2026-12-21T01:04:34.2896798Z",
     "notes":  "Storage is never part of the update payload."
 }

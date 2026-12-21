@@ -65,17 +65,82 @@ function Assert-DiskAndWriteAccess {
   }
 }
 
+function Get-LongPath([string]$Path) {
+  if (-not $Path) { return $Path }
+  $full = $Path
+  try { $full = [System.IO.Path]::GetFullPath($Path) } catch { }
+  if ($full.StartsWith("\\?\")) { return $full }
+  if ($full.StartsWith("\\")) { return "\\?\UNC\" + $full.Substring(2) }
+  return "\\?\" + $full
+}
+
+function Test-PathLong([string]$Path) {
+  if (-not $Path) { return $false }
+  $long = Get-LongPath $Path
+  return ([System.IO.File]::Exists($long) -or [System.IO.Directory]::Exists($long))
+}
+
+function Get-TreeStatsLong([string]$Path) {
+  $count = 0
+  $bytes = [int64]0
+  if (-not (Test-PathLong $Path)) {
+    return @{ Count = 0; Bytes = [int64]0 }
+  }
+  $root = Get-LongPath $Path
+  foreach ($file in [System.IO.Directory]::EnumerateFiles($root, "*", [System.IO.SearchOption]::AllDirectories)) {
+    $count++
+    try { $bytes += ([System.IO.FileInfo]$file).Length } catch { }
+  }
+  return @{ Count = $count; Bytes = $bytes }
+}
+
+function Get-ShortWritableRoot {
+  param([int]$MaxRootLen = 48)
+  $candidates = @(
+    (Join-Path $env:PUBLIC "ddr"),
+    (Join-Path $env:SystemDrive "ddr"),
+    (Join-Path $env:TEMP "ddr")
+  )
+  foreach ($c in $candidates) {
+    if (-not $c -or $c.Length -gt $MaxRootLen) { continue }
+    try {
+      New-Item -ItemType Directory -Force -Path $c | Out-Null
+      $probe = Join-Path $c ("w" + [guid]::NewGuid().ToString("n").Substring(0, 8) + ".tmp")
+      Set-Content -LiteralPath $probe -Value "ok" -Encoding ASCII
+      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+      return $c
+    } catch { }
+  }
+  throw "No short writable folder for MAX_PATH-safe extract"
+}
+
+function Get-InstallVersionRoot([string]$AppDir, [string]$Version) {
+  $preferred = Get-VersionAppRoot $AppDir $Version
+  # Longest packaged relative path is under 180 chars. Keep the install root under MAX_PATH.
+  if (($preferred.Length + 180) -le 248) { return $preferred }
+  $short = Join-Path (Get-ShortWritableRoot) ("app\v{0}" -f $Version)
+  return $short
+}
+
 function Stop-LocalAgentOnly {
+  param([string]$AppDir = "")
   # Stop only our Agent. Never taskkill every python.exe on the PC.
   $pids = New-Object System.Collections.Generic.List[int]
+  $appFull = ""
+  if ($AppDir) {
+    try { $appFull = [System.IO.Path]::GetFullPath($AppDir) } catch { $appFull = $AppDir }
+  }
   try {
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
       $cl = [string]$_.CommandLine
-      if (-not $cl) { return }
-      $ours = $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0
-      $uvicorn = $cl.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-                 $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
-      if ($ours -or $uvicorn) { [void]$pids.Add([int]$_.ProcessId) }
+      $exe = [string]$_.ExecutablePath
+      $ours = $false
+      if ($cl -and $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
+      if ($cl -and $cl.IndexOf("uvicorn", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+          $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
+      if ($appFull -and $exe -and $exe.StartsWith($appFull, [StringComparison]::OrdinalIgnoreCase)) { $ours = $true }
+      if ($appFull -and $cl -and $cl.IndexOf($appFull, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $ours = $true }
+      if ($ours) { [void]$pids.Add([int]$_.ProcessId) }
     }
   } catch { }
   try {
@@ -85,10 +150,11 @@ function Stop-LocalAgentOnly {
       $opid = [int]$Matches[1]
       $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$opid" -ErrorAction SilentlyContinue
       $cl = [string]$proc.CommandLine
-      if ($cl -and (
-          $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-          $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
-        )) {
+      $exe = [string]$proc.ExecutablePath
+      if (($cl -and (
+            $cl.IndexOf("DongdaemunReceiving", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $cl.IndexOf("app.main:app", [StringComparison]::OrdinalIgnoreCase) -ge 0
+          )) -or ($appFull -and $exe -and $exe.StartsWith($appFull, [StringComparison]::OrdinalIgnoreCase))) {
         [void]$pids.Add($opid)
       }
     }
@@ -151,16 +217,12 @@ function Copy-StorageVerified {
   & robocopy.exe $Source $Destination /E /COPY:DAT /R:2 /W:2 /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
   $code = [int]$LASTEXITCODE
   if ($code -ge 8) { throw "storage copy failed robocopy=$code" }
-  $srcFiles = @(Get-ChildItem -LiteralPath $Source -Recurse -File -Force -ErrorAction SilentlyContinue)
-  $dstFiles = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -Force -ErrorAction SilentlyContinue)
-  $srcBytes = ($srcFiles | Measure-Object Length -Sum).Sum
-  $dstBytes = ($dstFiles | Measure-Object Length -Sum).Sum
-  if (-not $srcBytes) { $srcBytes = 0 }
-  if (-not $dstBytes) { $dstBytes = 0 }
-  if ($dstFiles.Count -lt $srcFiles.Count -or $dstBytes -lt $srcBytes) {
-    throw "storage verify failed srcFiles=$($srcFiles.Count) dstFiles=$($dstFiles.Count)"
+  $srcStats = Get-TreeStatsLong $Source
+  $dstStats = Get-TreeStatsLong $Destination
+  if ($dstStats.Count -lt $srcStats.Count -or $dstStats.Bytes -lt $srcStats.Bytes) {
+    throw "storage verify failed srcFiles=$($srcStats.Count) dstFiles=$($dstStats.Count)"
   }
-  Write-AgentLog $LogPath ("storage copy verified files={0} bytes={1}" -f $dstFiles.Count, $dstBytes)
+  Write-AgentLog $LogPath ("storage copy verified files={0} bytes={1}" -f $dstStats.Count, $dstStats.Bytes)
 }
 
 function Ensure-StorageJunction {
@@ -231,13 +293,24 @@ function Test-PayloadIntegrity([string]$VersionRoot) {
     "vendor\paddlex-models\PP-OCRv5_mobile_det",
     "vendor\paddlex-models\korean_PP-OCRv5_mobile_rec"
   )
+  # Late zip entry: if extract stopped at the first MAX_PATH file, start.ps1 is still missing.
+  $need += "packaging\start.ps1"
   foreach ($rel in $need) {
     $p = Join-Path $VersionRoot $rel
-    if (-not (Test-Path -LiteralPath $p)) { throw "integrity missing: $rel" }
+    if (-not (Test-PathLong $p)) { throw "integrity missing: $rel" }
   }
   $py = Join-Path $VersionRoot "vendor\python\python.exe"
-  & $py -c "import fastapi, uvicorn, paddleocr; print('imports-ok')"
-  if ($LASTEXITCODE -ne 0) { throw "Python module import check failed" }
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  $env:PYTHONNOUSERSITE = "1"
+  try {
+    $importOut = & $py -c "import fastapi, uvicorn, paddleocr; print('imports-ok')" 2>&1
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if ($LASTEXITCODE -ne 0) {
+    throw ("Python module import check failed: " + (($importOut | Out-String).Trim()))
+  }
 }
 
 function Wait-AgentHealthy {

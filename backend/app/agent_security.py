@@ -24,7 +24,7 @@ StoragePath = BackendPath / "storage"
 AgentPath = StoragePath / "agent"
 PairingStatePath = AgentPath / "pairing.json"
 
-APP_VERSION = "0.2.4"
+APP_VERSION = "0.2.5"
 
 # Windows Credential Manager target (Generic). Plaintext never lands in pairing.json.
 CRED_TARGET_NAME = "DongdaemunReceiving/AgentBearer"
