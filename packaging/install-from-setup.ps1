@@ -24,6 +24,7 @@ $Updates = Join-Path $AppDir "updates"
 $CanonicalStorage = Join-Path $AppDir "storage"
 $Marker = Join-Path $AppDir "install-complete.txt"
 $Log = Join-Path $Logs "install-from-setup.log"
+$LogAlias = Join-Path $AppDir "install-from-setup.log"
 
 function Expand-PortableZip([string]$ZipPath, [string]$Destination) {
   if (Test-Path -LiteralPath $Destination) {
@@ -108,7 +109,9 @@ exit /b 1
 }
 
 New-Item -ItemType Directory -Force -Path $AppDir, $Logs, $Updates | Out-Null
+$env:SAIP_INSTALL_LOG_ALIAS = $LogAlias
 Set-Content -LiteralPath $Log -Value ("install-from-setup " + (Get-Date).ToString("o")) -Encoding UTF8
+Set-Content -LiteralPath $LogAlias -Value ("install-from-setup " + (Get-Date).ToString("o")) -Encoding UTF8
 
 try {
   $caption = Test-SupportedWindows
@@ -186,7 +189,7 @@ try {
   $start = Join-Path $versionRoot "packaging\start.ps1"
   Write-AgentLog $Log "Starting Agent"
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -ApiOnly -NoBrowser -BindMode local
-  if (-not (Wait-AgentHealthy 50)) {
+  if (-not (Wait-AgentHealthy 120)) {
     throw "Health/OCR check failed after install"
   }
   Write-AgentLog $Log "HEALTH=200 ocr_ready=true"

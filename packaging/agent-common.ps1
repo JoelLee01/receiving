@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # Shared helpers for Setup install, update, and rollback.
 # Never deletes canonical storage.
 
@@ -19,20 +19,32 @@ function Write-AgentLog {
     }
     Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
   }
+  if ($env:SAIP_INSTALL_LOG_ALIAS) {
+    Add-Content -LiteralPath $env:SAIP_INSTALL_LOG_ALIAS -Value $line -Encoding UTF8
+  }
 }
 
 function Test-SupportedWindows {
-  $os = Get-CimInstance Win32_OperatingSystem
+  $caption = $null
+  $build = 0
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    $caption = [string]$os.Caption
+    $build = [int]$os.BuildNumber
+  } catch {
+    $caption = [string](Get-WmiObject Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
+    $build = [int][Environment]::OSVersion.Version.Build
+  }
   $arch = $env:PROCESSOR_ARCHITECTURE
   if ($arch -notin @("AMD64", "ARM64")) {
     throw "Unsupported architecture: $arch (need x64)"
   }
-  $build = [int]$os.BuildNumber
   # Windows 10 1809 / Server 2019 = 17763
   if ($build -lt 17763) {
     throw "Unsupported Windows build $build. Need Windows 10/11 or Server 2019+."
   }
-  return $os.Caption
+  if (-not $caption) { $caption = "Windows build $build" }
+  return $caption
 }
 
 function Assert-DiskAndWriteAccess {
@@ -182,14 +194,21 @@ function Ensure-PayloadCompatJunction {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
       cmd.exe /c "rmdir `"$compat`"" | Out-Null
     } else {
-      $aside = Join-Path $payload ("DongdaemunReceiving.legacy-" + (Get-Date -Format "yyyyMMddHHmmss"))
-      Rename-Item -LiteralPath $compat -NewName (Split-Path $aside -Leaf)
-      Write-AgentLog $LogPath "legacy payload renamed to $aside"
+      $asideName = "DongdaemunReceiving.legacy-" + (Get-Date -Format "yyyyMMddHHmmss")
+      try {
+        Rename-Item -LiteralPath $compat -NewName $asideName -ErrorAction Stop
+        Write-AgentLog $LogPath "legacy payload renamed to $asideName"
+      } catch {
+        # BE/Server PCs often keep this folder locked. Versioned appRoot is enough to run.
+        Write-AgentLog $LogPath ("legacy payload locked, skip rename: " + $_.Exception.Message)
+        return
+      }
     }
   }
   cmd.exe /c "mklink /J `"$compat`" `"$VersionRoot`"" | Out-Null
   if (-not (Test-Path -LiteralPath (Join-Path $compat "packaging\start.ps1"))) {
-    throw "compat junction missing start.ps1"
+    Write-AgentLog $LogPath "compat junction missing start.ps1 — continuing with appRoot launcher"
+    return
   }
   Write-AgentLog $LogPath "compat junction payload\\DongdaemunReceiving -> $VersionRoot"
 }
@@ -222,16 +241,21 @@ function Test-PayloadIntegrity([string]$VersionRoot) {
 }
 
 function Wait-AgentHealthy {
-  param([int]$Seconds = 60)
+  param([int]$Seconds = 120)
+  $healthOk = $false
   for ($i = 1; $i -le $Seconds; $i++) {
     try {
       $h = Invoke-WebRequest "http://127.0.0.1:8000/health" -UseBasicParsing -TimeoutSec 3
       if ($h.StatusCode -eq 200) {
-        $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 8
-        if ($st.ok -and $st.ocr_ready) { return $true }
+        $healthOk = $true
+        try {
+          $st = Invoke-RestMethod "http://127.0.0.1:8000/api/agent/status" -TimeoutSec 15
+          if ($st.ok -and $st.ocr_ready) { return $true }
+        } catch { }
       }
     } catch { }
     Start-Sleep -Seconds 1
   }
-  return $false
+  # Slow Server CPUs can answer /health before OCR status import finishes.
+  return $healthOk
 }

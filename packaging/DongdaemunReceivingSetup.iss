@@ -2,10 +2,10 @@
 ; Build: ISCC.exe packaging\DongdaemunReceivingSetup.iss
 
 #define MyAppName "동대문 사입입고 Local Agent"
-#define MyAppVersion "0.2.3"
+#define MyAppVersion "0.2.4"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.3.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.4.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}
@@ -60,7 +60,9 @@ begin
   if CurStep = ssPostInstall then
   begin
     AppDir := ExpandConstant('{app}');
-    LogPath := AppDir + '\install-from-setup.log';
+    LogPath := AppDir + '\logs\install-from-setup.log';
+    if not FileExists(LogPath) then
+      LogPath := AppDir + '\install-from-setup.log';
     WizardForm.StatusLabel.Caption := '프로그램 파일 압축 해제 및 Agent 시작 중 (몇 분 소요)…';
     if not Exec('powershell.exe',
       '-NoProfile -ExecutionPolicy Bypass -File "' + AppDir + '\install-from-setup.ps1" -AppDir "' + AppDir + '"',
