@@ -36,6 +36,10 @@ Copy-Item $RepoApp $StageApp -Recurse
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PackagingDir "verify-staged-backend-app.ps1") -RepoApp $RepoApp -StagedApp $StageApp
 if ($LASTEXITCODE -ne 0) { throw "staged app verify failed" }
 
+Write-Host "[INFO] Reset staged storage skeleton (no customer data; fix empty-dir ZIP quirk)"
+. (Join-Path $PackagingDir "storage-skeleton.ps1")
+Reset-StagedStorageSkeleton -StageBackend (Join-Path $Stage "backend")
+
 Write-Host "[INFO] Refresh packaging scripts"
 $StagePack = Join-Path $Stage "packaging"
 @(

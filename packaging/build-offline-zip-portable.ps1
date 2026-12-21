@@ -89,18 +89,8 @@ if (Test-Path $verifyApp) {
     throw "Staged backend/app mismatch: repo=$repoPy staged=$stagePy"
   }
 }
-$StorageDirs = @(
-  "storage\originals","storage\uploads\zips","storage\temporary\rendered",
-  "storage\results\preprocessed","storage\results\ocr","storage\results\ocr-status",
-  "storage\results\ocr-reviews","storage\results\ocr-structures","storage\results\order-matches",
-  "storage\results\receiving","storage\results\exports","storage\results\auto-pipelines",
-  "storage\results\supplier-aliases","storage\results\product-field-memory",
-  "storage\orders\originals","storage\orders\index"
-)
-foreach ($rel in $StorageDirs) {
-  New-Item -ItemType Directory -Force -Path (Join-Path $StageBackend $rel) | Out-Null
-}
-Set-Content -Path (Join-Path $StageBackend "storage\README.txt") -Encoding UTF8 -Value "고객 데이터 폴더. 업데이트 시 삭제 금지."
+. (Join-Path $PackagingDir "storage-skeleton.ps1")
+Reset-StagedStorageSkeleton -StageBackend $StageBackend -ReadmeText "고객 데이터 폴더. 업데이트 시 삭제 금지."
 
 $StageFrontend = Join-Path $Stage "frontend"
 New-Item -ItemType Directory -Force -Path $StageFrontend | Out-Null

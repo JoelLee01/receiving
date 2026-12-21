@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
-from .atomic_io import write_json_atomic
+from .atomic_io import ensure_directory, write_json_atomic
 from .ocr import OCRDPI, OCRResultsPath, OCRSource, list_ocr_runs, run_ocr_batch
 
 
@@ -14,7 +14,7 @@ BackendPath = Path(__file__).resolve().parents[1]
 OCRStatusPath = BackendPath / "storage" / "results" / "ocr-status"
 OCRBatchJobsPath = BackendPath / "storage" / "results" / "ocr-batches"
 for path in (OCRStatusPath, OCRBatchJobsPath):
-    path.mkdir(parents=True, exist_ok=True)
+    ensure_directory(path)
 
 DocumentOcrStatus = Literal["pending", "running", "success", "failed", "skipped"]
 SupplierStatus = Literal["uncertain", "confirmed"]

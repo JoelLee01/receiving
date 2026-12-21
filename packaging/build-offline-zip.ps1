@@ -73,29 +73,9 @@ Copy-Item (Join-Path $Root "backend\requirements-cpu.txt") $StageBackend
 if (Test-Path (Join-Path $Root "backend\requirements-gpu.txt")) {
   Copy-Item (Join-Path $Root "backend\requirements-gpu.txt") $StageBackend
 }
-# Empty storage skeleton only
-$StorageDirs = @(
-  "storage\originals",
-  "storage\uploads\zips",
-  "storage\temporary\rendered",
-  "storage\results\preprocessed",
-  "storage\results\ocr",
-  "storage\results\ocr-status",
-  "storage\results\ocr-reviews",
-  "storage\results\ocr-structures",
-  "storage\results\order-matches",
-  "storage\results\receiving",
-  "storage\results\exports",
-  "storage\results\auto-pipelines",
-  "storage\results\supplier-aliases",
-  "storage\results\product-field-memory",
-  "storage\orders\originals",
-  "storage\orders\index"
-)
-foreach ($rel in $StorageDirs) {
-  New-Item -ItemType Directory -Force -Path (Join-Path $StageBackend $rel) | Out-Null
-}
-Set-Content -Path (Join-Path $StageBackend "storage\README.txt") -Encoding UTF8 -Value @"
+# Empty storage skeleton only (dirs + .keep — never pack empty dirs as 0-byte files)
+. (Join-Path $PackagingDir "storage-skeleton.ps1")
+Reset-StagedStorageSkeleton -StageBackend $StageBackend -ReadmeText @"
 이 폴더(backend\storage)는 고객사 PC의 업무 데이터입니다.
 앱 업데이트 시 절대 삭제하거나 덮어쓰지 마세요.
 원본 PDF / OCR JSON / 발주 엑셀 / 검수 / export 가 저장됩니다.
