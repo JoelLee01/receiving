@@ -474,7 +474,11 @@ export default function OrderDeskWorkbench({
   /** Right filter pane width (supplier + product slicers). */
   const [slicerPaneWidth, setSlicerPaneWidth] = useState(232);
   /** Top (supplier) slicer height inside the right pane — taller default so more 거래처명 rows show. */
-  const [supplierSlicerHeight, setSupplierSlicerHeight] = useState(610);
+  /** 경계선을 직접 끌었을 때만 고정 높이. 없으면 거래처 목록 길이에 자동으로 맞춘다. */
+  const [manualSlicer, setManualSlicer] = useState<{ orderId: string | null; height: number } | null>(
+    null,
+  );
+  const supplierSlicerHeight = manualSlicer?.orderId === orderId ? manualSlicer.height : null;
   const [gridHeight, setGridHeight] = useState(() =>
     typeof window !== "undefined" ? Math.max(360, window.innerHeight - 200) : 520,
   );
@@ -2501,14 +2505,18 @@ export default function OrderDeskWorkbench({
   const onSlicerHeightResizeStart = (event: ReactMouseEvent) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    slicerHeightDragRef.current = { startY: event.clientY, startH: supplierSlicerHeight };
+    const supplierPane = slicersPaneRef.current?.querySelector<HTMLElement>(".is-supplier");
+    slicerHeightDragRef.current = {
+      startY: event.clientY,
+      startH: supplierPane?.offsetHeight ?? 610,
+    };
     const onMove = (e: MouseEvent) => {
       if (!slicerHeightDragRef.current) return;
       const paneH = slicersPaneRef.current?.clientHeight ?? 520;
       const next =
         slicerHeightDragRef.current.startH + (e.clientY - slicerHeightDragRef.current.startY);
       const maxH = Math.max(160, paneH - 126);
-      setSupplierSlicerHeight(Math.max(120, Math.min(maxH, next)));
+      setManualSlicer({ orderId, height: Math.max(120, Math.min(maxH, next)) });
     };
     const onUp = () => {
       slicerHeightDragRef.current = null;
@@ -3076,7 +3084,11 @@ export default function OrderDeskWorkbench({
           >
             <section
               className="order-desk-slicer is-supplier"
-              style={{ height: supplierSlicerHeight, flexBasis: supplierSlicerHeight }}
+              style={
+                supplierSlicerHeight == null
+                  ? undefined
+                  : { height: supplierSlicerHeight, flex: `0 0 ${supplierSlicerHeight}px` }
+              }
             >
               <header className="order-desk-slicer-head">
                 <strong>거래처명</strong>
@@ -3174,11 +3186,21 @@ export default function OrderDeskWorkbench({
                   );
                 })}
               </ul>
+              {/* 검색·상태 필터로 목록이 줄어도 칸 높이가 출렁이지 않게 빈 자리를 유지한다. */}
+              <div
+                className="order-desk-slicer-spacer"
+                style={{
+                  flexBasis: Math.max(0, supplierStats.length - supplierFilterOptions.length) * 26.25,
+                }}
+                aria-hidden
+              />
             </section>
 
             <div
               className="order-desk-splitter is-slicer-vertical"
               onMouseDown={onSlicerHeightResizeStart}
+              onDoubleClick={() => setManualSlicer(null)}
+              title="끌어서 높이 조절 · 더블클릭하면 자동 맞춤"
               role="separator"
               aria-orientation="horizontal"
               aria-label="거래처·상품 필터 높이 조절"
