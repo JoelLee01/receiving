@@ -1810,11 +1810,20 @@ code { font-size: 12px; color: var(--muted); }
   padding: 7px;
   overflow: hidden;
 }
+/* 거래처 칸은 목록 길이만큼, 상품명 칸은 나머지. 거래처가 많으면 상품명 180px을 남기고 스크롤. */
 .order-desk-slicer.is-supplier {
-  flex: 0 0 auto;
+  flex: 0 1000 auto;
+}
+.order-desk-slicer.is-supplier .order-desk-filter-list {
+  flex: 0 1 auto;
+}
+.order-desk-slicer-spacer {
+  flex: 0 1000 0px;
+  min-height: 0;
+  margin-top: -5px;
 }
 .order-desk-slicer.is-product {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-height: 120px;
 }
 .order-desk-slicer-head {
@@ -1841,6 +1850,7 @@ code { font-size: 12px; color: var(--muted); }
 .order-desk-slicer .order-desk-filter-list {
   max-height: none;
   flex: 1 1 auto;
+  align-content: start;
 }
 .order-desk-colhead {
   display: inline-flex;
