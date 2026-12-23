@@ -16,6 +16,8 @@ import psutil
 import pymupdf
 from PIL import Image
 
+from .atomic_io import ensure_directory
+
 BackendPath = Path(__file__).resolve().parents[1]
 StoragePath = BackendPath / "storage"
 RenderedPath = StoragePath / "temporary" / "rendered"
@@ -51,14 +53,45 @@ def ocr_max_side() -> int:
 
 
 def ocr_infer_workers() -> int:
-    """Parallel page OCR workers. Default 1 — dual CPU engines often contend and run slower."""
+    """Parallel page OCR workers.
+
+    OCR_WORKERS overrides. Otherwise use 2 engines only when the PC has enough
+    RAM and cores; 4GB machines stay at 1 so a second model does not swap.
+    """
     explicit = (os.getenv("OCR_WORKERS") or "").strip()
     if explicit:
         try:
             return max(1, min(4, int(explicit)))
         except ValueError:
             pass
+    try:
+        memory = psutil.virtual_memory()
+        cores = psutil.cpu_count(logical=False) or os.cpu_count() or 1
+        enough_ram = memory.total >= 8 * (1024**3) and memory.available >= 2 * (1024**3)
+        if enough_ram and cores >= 4:
+            return 2
+    except Exception:
+        pass
     return 1
+
+
+def ocr_cpu_threads() -> int | None:
+    """CPU threads per OCR engine. None keeps the PaddleOCR default."""
+    explicit = (os.getenv("OCR_CPU_THREADS") or "").strip()
+    if explicit:
+        try:
+            return max(1, min(16, int(explicit)))
+        except ValueError:
+            pass
+    try:
+        total = psutil.virtual_memory().total
+        # Low-RAM PCs: Paddle's default of 10 threads oversubscribes small CPUs.
+        if total <= int(6.5 * (1024**3)):
+            cores = psutil.cpu_count(logical=False) or os.cpu_count() or 2
+            return max(1, min(4, int(cores)))
+    except Exception:
+        pass
+    return None
 
 
 def resolve_ocr_device() -> str:
@@ -93,19 +126,23 @@ def _new_paddle_engine() -> Any:
     from paddleocr import PaddleOCR
 
     device = resolve_ocr_device()
-    return PaddleOCR(
-        ocr_version=OCR_VERSION,
-        lang=OCR_LANGUAGE,
-        device=device,
-        text_detection_model_name=_TEXT_DET_MODEL,
-        text_recognition_model_name=_TEXT_REC_MODEL,
-        use_doc_orientation_classify=False,
-        use_doc_unwarping=False,
-        use_textline_orientation=False,
+    kwargs: dict[str, Any] = {
+        "ocr_version": OCR_VERSION,
+        "lang": OCR_LANGUAGE,
+        "device": device,
+        "text_detection_model_name": _TEXT_DET_MODEL,
+        "text_recognition_model_name": _TEXT_REC_MODEL,
+        "use_doc_orientation_classify": False,
+        "use_doc_unwarping": False,
+        "use_textline_orientation": False,
         # Match OCR_MAX_SIDE so det does not upscale our already-resized input.
-        text_det_limit_side_len=ocr_max_side() or 1280,
-        text_det_limit_type="max",
-    )
+        "text_det_limit_side_len": ocr_max_side() or 1280,
+        "text_det_limit_type": "max",
+    }
+    threads = ocr_cpu_threads()
+    if threads is not None:
+        kwargs["cpu_threads"] = threads
+    return PaddleOCR(**kwargs)
 
 
 def get_engine() -> Any:
@@ -119,7 +156,8 @@ def get_engine() -> Any:
                 _engine = _new_paddle_engine()
                 _engine_init_ms = round((time.perf_counter() - started) * 1000, 2)
                 print(
-                    f"[ocr] engine ready device={device} init_ms={_engine_init_ms}",
+                    f"[ocr] engine ready device={device} init_ms={_engine_init_ms} "
+                    f"workers={ocr_infer_workers()} cpu_threads={ocr_cpu_threads()}",
                     flush=True,
                 )
     return _engine
@@ -162,6 +200,7 @@ def warmup_engine() -> dict[str, Any]:
         "language": OCR_LANGUAGE,
         "workers": workers,
         "max_side": ocr_max_side(),
+        "cpu_threads": ocr_cpu_threads(),
     }
 
 
@@ -352,7 +391,7 @@ def _run_page(
         "items": items,
     }
     result_path = OCRResultsPath / run_id / document_id / source / str(dpi) / f"page-{page_number:04d}.json"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(result_path.parent)
     temporary_path = result_path.with_suffix(".json.tmp")
     temporary_path.write_text(
         json.dumps(saved_result, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
@@ -380,7 +419,7 @@ def _render_one_page_image(
     image_path: Path,
 ) -> np.ndarray:
     """Render a single PDF page to PNG (UI) and return RGB array for OCR."""
-    image_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(image_path.parent)
     with pymupdf.open(pdf_path) as pdf:
         pixmap = pdf[page_number - 1].get_pixmap(dpi=dpi, alpha=False)
         rgb = _pixmap_to_rgb_array(pixmap)
@@ -604,7 +643,7 @@ def run_ocr_batch(
         "documents": document_results,
     }
     run_directory = OCRResultsPath / run_id
-    run_directory.mkdir(parents=True, exist_ok=True)
+    ensure_directory(run_directory)
     manifest_path = run_directory / "manifest.json"
     temporary_path = manifest_path.with_suffix(".json.tmp")
     temporary_path.write_text(
@@ -662,7 +701,7 @@ def save_ocr_edits(
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     edit_path = OCREditsPath / run_id / document_id / source / str(dpi) / f"page-{page_number:04d}.json"
-    edit_path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(edit_path.parent)
     temporary_path = edit_path.with_suffix(".json.tmp")
     temporary_path.write_text(json.dumps(edit_data, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary_path.replace(edit_path)

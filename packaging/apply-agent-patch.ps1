@@ -26,16 +26,55 @@ try {
 if (-not $AppDir) {
   $AppDir = Join-Path $env:LOCALAPPDATA "DongdaemunReceiving"
 }
-$PayloadRoot = Join-Path $AppDir "payload\DongdaemunReceiving"
-$currentPtr = Join-Path $AppDir "current.json"
-if (Test-Path -LiteralPath $currentPtr) {
-  try {
-    $ptr = Get-Content -LiteralPath $currentPtr -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($ptr.appRoot -and (Test-Path -LiteralPath (Join-Path $ptr.appRoot "backend\app"))) {
-      $PayloadRoot = [string]$ptr.appRoot
-    }
-  } catch { }
+
+function Test-AgentAppRoot([string]$Root) {
+  if (-not $Root) { return $false }
+  return (Test-Path -LiteralPath (Join-Path $Root "backend\app\ocr.py"))
 }
+
+function Find-AgentAppRoot([string]$PreferredAppDir) {
+  $currentPtr = Join-Path $PreferredAppDir "current.json"
+  if (Test-Path -LiteralPath $currentPtr) {
+    try {
+      $ptr = Get-Content -LiteralPath $currentPtr -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($ptr.appRoot -and (Test-AgentAppRoot ([string]$ptr.appRoot))) {
+        return [string]$ptr.appRoot
+      }
+    } catch { }
+  }
+
+  foreach ($port in @(18000, 8000)) {
+    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    foreach ($c in $conns) {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
+      if (-not $proc -or -not $proc.ExecutablePath) { continue }
+      if ($proc.CommandLine -notmatch 'uvicorn app\.main:app') { continue }
+      $exe = [string]$proc.ExecutablePath
+      if ($exe -match '^(.*)\\vendor\\python\\python\.exe$') {
+        $root = $Matches[1]
+        if (Test-AgentAppRoot $root) { return $root }
+      }
+    }
+  }
+
+  $payload = Join-Path $PreferredAppDir "payload\DongdaemunReceiving"
+  if (Test-AgentAppRoot $payload) { return $payload }
+
+  $candidates = @()
+  foreach ($base in @(
+      (Join-Path $PreferredAppDir "app"),
+      "C:\Users\Public\ddr\app"
+    )) {
+    if (-not (Test-Path -LiteralPath $base)) { continue }
+    $candidates += Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+      Where-Object { Test-AgentAppRoot $_.FullName }
+  }
+  $newest = $candidates | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($newest) { return [string]$newest.FullName }
+  return $payload
+}
+
+$PayloadRoot = Find-AgentAppRoot $AppDir
 $DestApp = Join-Path $PayloadRoot "backend\app"
 $DestPackaging = Join-Path $PayloadRoot "packaging"
 $PatchRoot = $PSScriptRoot
@@ -79,14 +118,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $PatchRoot "app"))) {
 Write-Host "[INFO] AppDir = $AppDir"
 Write-Host "[INFO] Patching app modules + launchers (storage untouched)"
 
-# Stop listening agent on :18000 if it is our install
+# Stop our Agent on 18000 or legacy 8000. Leave unrelated programs on 8000 alone.
 function Stop-LocalAgentPort {
-  $conns = Get-NetTCPConnection -LocalPort 18000 -State Listen -ErrorAction SilentlyContinue
-  foreach ($c in $conns) {
-    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
-    if ($proc -and $proc.CommandLine -match 'DongdaemunReceiving|uvicorn app\.main:app') {
-      Write-Host "[INFO] Stopping Agent PID $($c.OwningProcess)"
-      & taskkill.exe /PID $c.OwningProcess /T /F 2>$null | Out-Null
+  foreach ($port in @(18000, 8000)) {
+    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    foreach ($c in $conns) {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue
+      if ($proc -and $proc.CommandLine -match 'uvicorn app\.main:app') {
+        Write-Host "[INFO] Stopping Agent PID $($c.OwningProcess) on port $port"
+        & taskkill.exe /PID $c.OwningProcess /T /F 2>$null | Out-Null
+      }
     }
   }
   Start-Sleep -Seconds 1
@@ -150,6 +191,9 @@ $ocr = Get-Content -LiteralPath (Join-Path $DestApp "ocr.py") -Raw
 if ($ocr -notmatch 'def\s+resolve_ocr_device\s*\(') {
   throw "Patch verification failed: ocr.py missing resolve_ocr_device"
 }
+if ($ocr -notmatch 'def\s+ocr_infer_workers\s*\(') {
+  throw "Patch verification failed: ocr.py missing ocr_infer_workers"
+}
 
 Set-Content -Path (Join-Path $AppDir "agent-patch-applied.txt") -Value ("patched " + (Get-Date).ToString("o")) -Encoding UTF8
 
@@ -160,11 +204,13 @@ if (-not $NoRestart -and -not $KeepStopped) {
     "-File", "`"$StartPs1`"", "-ApiOnly", "-NoBrowser", "-BindMode", "local"
   ) -WorkingDirectory $DestPackaging -WindowStyle Hidden
   $ok = $false
-  for ($i = 0; $i -lt 45; $i++) {
+  # Slow PCs can spend more than a minute loading the OCR model.
+  for ($i = 0; $i -lt 90; $i++) {
     try {
       $r = Invoke-WebRequest "http://127.0.0.1:18000/health" -UseBasicParsing -TimeoutSec 2
       if ($r.StatusCode -eq 200) { $ok = $true; break }
     } catch {}
+    if ($ok) { break }
     Start-Sleep -Seconds 2
   }
   if ($ok) { Write-Host "[OK] Agent health 200" }
