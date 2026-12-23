@@ -4,7 +4,7 @@
   installed Setup. Full ~700MB Setup is still required for first install.
 #>
 param(
-  [string]$Version = "0.2.3"
+  [string]$Version = "0.2.9"
 )
 $ErrorActionPreference = "Stop"
 $PackagingDir = $PSScriptRoot
@@ -29,6 +29,7 @@ Copy-Item (Join-Path $Root "backend\app\*.py") (Join-Path $Stage "app") -Force
   "apply-agent-patch.ps1",
   "apply-agent-patch.bat",
   "apply-agent-patch.cmd",
+  "패치적용.cmd",
   "install-from-setup.ps1",
   "repair-setup-extract.cmd",
   "fix-pairing-404.cmd"
@@ -38,7 +39,7 @@ Copy-Item (Join-Path $Root "backend\app\*.py") (Join-Path $Stage "app") -Force
     Copy-Item $src (Join-Path $Stage "packaging\$_") -Force
     if ($_ -in @(
       "start-agent.bat", "show-pairing-code.bat", "show-pairing-code.ps1",
-      "apply-agent-patch.ps1", "apply-agent-patch.bat", "apply-agent-patch.cmd",
+      "apply-agent-patch.ps1", "apply-agent-patch.bat", "apply-agent-patch.cmd", "패치적용.cmd",
       "install-from-setup.ps1", "repair-setup-extract.cmd", "fix-pairing-404.cmd"
     )) {
       Copy-Item $src (Join-Path $Stage $_) -Force
@@ -67,7 +68,9 @@ If Setup installed but payload\...\backend\app is missing
   6. THEN run apply-agent-patch.cmd
 
 If payload already exists and Agent just needs code update:
-  - Run apply-agent-patch.cmd
+  - Unzip this archive
+  - Double-click 패치적용.cmd
+  - Wait until the window says the patch finished
 
 What apply-agent-patch updates:
   - backend/app/*.py

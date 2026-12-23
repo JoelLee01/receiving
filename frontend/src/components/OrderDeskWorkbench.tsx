@@ -188,6 +188,36 @@ type Props = {
 };
 
 const QTY_KEYS = new Set(["order_qty", "missing_qty", "exchange_qty", "received_qty", "ocr_link_count"]);
+
+type CellPatch = { order_id: string; row_id: string; field: string; value: unknown };
+
+/** 서버가 값 자체를 거부한 경우(바코드 중복 등). 다시 보내도 성공하지 않는다. */
+class PatchRejectedError extends Error {}
+
+/** 서버 데이터 위에 아직 저장되지 않은 입력을 다시 얹는다. */
+function overlayUnsaved(data: Worksheet, unsaved: CellPatch[]): Worksheet {
+  if (!unsaved.length) return data;
+  const byRow = new Map<string, Record<string, unknown>>();
+  for (const patch of unsaved) {
+    byRow.set(patch.row_id, { ...byRow.get(patch.row_id), [patch.field]: patch.value });
+  }
+  return {
+    ...data,
+    rows: data.rows.map((row) => {
+      const values = byRow.get(String(row.row_id));
+      if (!values) return row;
+      const status = String(row.desk_status || "");
+      return {
+        ...row,
+        ...values,
+        desk_status: ["", "검수 필요", "발주", "발주 옵션 연결"].includes(status)
+          ? "검수 완료"
+          : status,
+        desk_reviewed: true,
+      };
+    }),
+  };
+}
 const CORE_COLUMN_KEYS = new Set([
   "barcode",
   "supplier",
@@ -472,10 +502,13 @@ export default function OrderDeskWorkbench({
   const [activeCell, setActiveCell] = useState<{ row: number; col: number } | null>(null);
   const [localExportId, setLocalExportId] = useState<string | null>(exportId ?? null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingPatchesRef = useRef<Map<string, { row_id: string; field: string; value: unknown }>>(
-    new Map(),
-  );
+  /** 아직 서버로 보내지 않은 입력. 저장이 확인될 때까지 버리지 않는다. */
+  const pendingPatchesRef = useRef<Map<string, CellPatch>>(new Map());
+  /** 지금 서버로 보내는 중인 입력. */
+  const inFlightPatchesRef = useRef<Map<string, CellPatch>>(new Map());
+  const savingRef = useRef<Promise<boolean> | null>(null);
   const revisionRef = useRef(0);
+  const orderIdRef = useRef(orderId);
   /** Manual PDF dropdown only — row/filter sync always overrides. */
   const supplierPdfLock = useRef(false);
   const filteredRowsRef = useRef<DeskRow[]>([]);
@@ -491,17 +524,40 @@ export default function OrderDeskWorkbench({
     [sheet, selectedRowId],
   );
 
+  const unsavedPatches = useCallback(
+    () =>
+      [...inFlightPatchesRef.current.values(), ...pendingPatchesRef.current.values()].filter(
+        (patch) => patch.order_id === orderIdRef.current,
+      ),
+    [],
+  );
+
+  const applyServerSheet = useCallback(
+    (data: Worksheet) => {
+      revisionRef.current = data.revision;
+      setSheet(overlayUnsaved(data, unsavedPatches()));
+    },
+    [unsavedPatches],
+  );
+
   const loadSheet = useCallback(async () => {
     if (!orderId) return;
     setError("");
-    const response = await fetch(`${apiBase}/api/orders/${orderId}/worksheet?enrich=true`);
-    if (!response.ok) throw new Error(await responseMessage(response));
-    const data = (await response.json()) as Worksheet;
-    setSheet(data);
-    revisionRef.current = data.revision;
-  }, [apiBase, orderId]);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await fetch(`${apiBase}/api/orders/${orderId}/worksheet?enrich=true`);
+      if (!response.ok) throw new Error(await responseMessage(response));
+      const data = (await response.json()) as Worksheet;
+      if (orderIdRef.current !== orderId) return;
+      // 불러오는 사이 저장이 끝났으면 이 응답은 옛날 값이다 — 다시 읽는다.
+      if (data.revision < revisionRef.current && attempt < 2) continue;
+      applyServerSheet(data);
+      return;
+    }
+  }, [apiBase, orderId, applyServerSheet]);
 
   useEffect(() => {
+    orderIdRef.current = orderId;
+    revisionRef.current = 0;
     if (!orderId) {
       setSheet(null);
       return;
@@ -801,12 +857,12 @@ export default function OrderDeskWorkbench({
     [documents, openPdfDocument, pdfDocId, syncPdfToSupplier],
   );
 
-  const flushPendingNowRef = useRef<() => void>(() => undefined);
+  const flushPendingNowRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
 
   const setSuppliersAndSync = useCallback(
     (next: string[]) => {
       // 거래처 전환 전에 입고수량 등 pending 저장을 즉시 flush (디바운스 유실 방지).
-      flushPendingNowRef.current();
+      void flushPendingNowRef.current();
       setSelectedSuppliers(next);
       setActiveCell(null);
       setUnregSelectedKey(null);
@@ -1055,6 +1111,9 @@ export default function OrderDeskWorkbench({
     setMisongDownloadBusy(true);
     setError("");
     try {
+      if (!(await flushPendingNowRef.current())) {
+        throw new Error("저장되지 않은 입력이 있습니다. 저장된 뒤 다시 시도하세요.");
+      }
       let receivingRunId: string | undefined;
       if (pipelineId) {
         const refresh = await fetch(
@@ -1270,143 +1329,234 @@ export default function OrderDeskWorkbench({
     return selectedSuppliers.filter((s) => !findPdfForSupplier(documents, s));
   }, [documents, selectedSuppliers]);
 
-  const flushPatches = useCallback(
-    async (patches: Array<{ row_id: string; field: string; value: unknown }>) => {
-      if (!orderId || !patches.length) return;
-      setSaveState("saving");
-      setError("");
+  /** 서버 응답(enrich=false)을 화면에 합친다. 입고수량·OCR연결과 저장 전 입력은 유지한다. */
+  const mergeSavedSheet = useCallback(
+    (data: Worksheet, patches: CellPatch[]) => {
       const editedByRow = new Map<string, Set<string>>();
       for (const patch of patches) {
-        const key = String(patch.row_id);
-        const fields = editedByRow.get(key) || new Set<string>();
-        fields.add(String(patch.field));
-        editedByRow.set(key, fields);
+        const fields = editedByRow.get(patch.row_id) || new Set<string>();
+        fields.add(patch.field);
+        editedByRow.set(patch.row_id, fields);
       }
-      try {
-        // enrich=false: fast save. Merge must keep pipeline 입고수량/OCR연결.
-        const response = await fetch(`${apiBase}/api/orders/${orderId}/worksheet/cells`, {
+      const unsaved = unsavedPatches();
+      setSheet((prev) => {
+        if (!prev) return data;
+        const prevById = new Map(prev.rows.map((r) => [String(r.row_id), r]));
+        const merged: Worksheet = {
+          ...data,
+          rows: data.rows.map((row) => {
+            const old = prevById.get(String(row.row_id));
+            if (!old) return row;
+            const edited = editedByRow.get(String(row.row_id)) || new Set<string>();
+            const pickQty = (field: "received_qty" | "missing_qty") => {
+              if (edited.has(field)) return row[field];
+              return row[field] != null && row[field] !== "" ? row[field] : old[field];
+            };
+            const oldStatus = String(old.desk_status || "");
+            const newStatus = String(row.desk_status || "");
+            let deskStatus = newStatus || oldStatus;
+            if (!edited.has("received_qty") && !edited.has("missing_qty")) {
+              if (oldStatus === "정상 입고" || oldStatus === "미송" || oldStatus === "교환") {
+                deskStatus = oldStatus;
+              } else if (
+                newStatus === "검수 완료" &&
+                ["검수 필요", "발주", "발주 옵션 연결", ""].includes(oldStatus)
+              ) {
+                deskStatus = "검수 완료";
+              } else if (!newStatus || newStatus === "발주") {
+                deskStatus = oldStatus || newStatus;
+              }
+            } else if (!newStatus) {
+              deskStatus = oldStatus;
+            }
+            return {
+              ...row,
+              received_qty: pickQty("received_qty"),
+              missing_qty: pickQty("missing_qty"),
+              desk_status: deskStatus,
+              ocr_links: (row.ocr_links && row.ocr_links.length
+                ? row.ocr_links
+                : old.ocr_links) as DeskRow["ocr_links"],
+              ocr_link_count:
+                Number(row.ocr_link_count || 0) > 0
+                  ? Number(row.ocr_link_count)
+                  : Number(old.ocr_link_count || 0),
+            };
+          }),
+          supplier_statuses: data.supplier_statuses?.length
+            ? data.supplier_statuses
+            : prev.supplier_statuses,
+          unregistered_ocr_products: data.unregistered_ocr_products?.length
+            ? data.unregistered_ocr_products
+            : prev.unregistered_ocr_products,
+        };
+        return overlayUnsaved(merged, unsaved);
+      });
+    },
+    [unsavedPatches],
+  );
+
+  const sendPatches = useCallback(
+    async (patches: CellPatch[]): Promise<Worksheet> => {
+      const targetOrder = patches[0].order_id;
+      const url = `${apiBase}/api/orders/${targetOrder}/worksheet`;
+      let revision = orderIdRef.current === targetOrder ? revisionRef.current : null;
+      for (let attempt = 0; ; attempt += 1) {
+        const response = await fetch(`${url}/cells`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            patches,
-            expected_revision: revisionRef.current,
+            patches: patches.map(({ row_id, field, value }) => ({ row_id, field, value })),
+            expected_revision: revision,
             enrich: false,
           }),
         });
-        if (!response.ok) throw new Error(await responseMessage(response));
-        const data = (await response.json()) as Worksheet;
-        revisionRef.current = data.revision;
-        setSheet((prev) => {
-          if (!prev) return data;
-          const prevById = new Map(prev.rows.map((r) => [String(r.row_id), r]));
-          return {
-            ...data,
-            rows: data.rows.map((row) => {
-              const old = prevById.get(String(row.row_id));
-              if (!old) return row;
-              const edited = editedByRow.get(String(row.row_id)) || new Set<string>();
-              const pickQty = (field: "received_qty" | "missing_qty") => {
-                if (edited.has(field)) return row[field];
-                return row[field] != null && row[field] !== "" ? row[field] : old[field];
-              };
-              const oldStatus = String(old.desk_status || "");
-              const newStatus = String(row.desk_status || "");
-              let deskStatus = newStatus || oldStatus;
-              if (!edited.has("received_qty") && !edited.has("missing_qty")) {
-                if (oldStatus === "정상 입고" || oldStatus === "미송" || oldStatus === "교환") {
-                  deskStatus = oldStatus;
-                } else if (
-                  newStatus === "검수 완료" &&
-                  ["검수 필요", "발주", "발주 옵션 연결", ""].includes(oldStatus)
-                ) {
-                  deskStatus = "검수 완료";
-                } else if (!newStatus || newStatus === "발주") {
-                  deskStatus = oldStatus || newStatus;
-                }
-              } else if (!newStatus) {
-                deskStatus = oldStatus;
-              }
-              return {
-                ...row,
-                received_qty: pickQty("received_qty"),
-                missing_qty: pickQty("missing_qty"),
-                desk_status: deskStatus,
-                ocr_links: (row.ocr_links && row.ocr_links.length
-                  ? row.ocr_links
-                  : old.ocr_links) as DeskRow["ocr_links"],
-                ocr_link_count:
-                  Number(row.ocr_link_count || 0) > 0
-                    ? Number(row.ocr_link_count)
-                    : Number(old.ocr_link_count || 0),
-              };
-            }),
-            supplier_statuses: data.supplier_statuses?.length
-              ? data.supplier_statuses
-              : prev.supplier_statuses,
-            unregistered_ocr_products: data.unregistered_ocr_products?.length
-              ? data.unregistered_ocr_products
-              : prev.unregistered_ocr_products,
-          };
-        });
-        setSaveState("saved");
-      } catch (err) {
-        setSaveState("error");
-        setError(err instanceof Error ? err.message : "저장 실패");
-        await loadSheet().catch(() => undefined);
+        if (response.ok) return (await response.json()) as Worksheet;
+        if (response.status === 409 && attempt < 4) {
+          // 다른 작업이 먼저 저장됨 — 입력을 버리지 않고 최신 revision으로 다시 보낸다.
+          const latest = await fetch(`${url}?enrich=false`);
+          if (!latest.ok) throw new Error(await responseMessage(latest));
+          revision = ((await latest.json()) as Worksheet).revision;
+          continue;
+        }
+        const message = await responseMessage(response);
+        if (response.status === 422 || response.status === 404) throw new PatchRejectedError(message);
+        throw new Error(message);
       }
     },
-    [apiBase, orderId, loadSheet],
+    [apiBase],
   );
 
-  const flushPendingNow = useCallback(() => {
+  /** 저장은 항상 한 번에 하나씩. 저장 중에 들어온 입력은 이어서 보낸다. */
+  const drainPatches = useCallback((): Promise<boolean> => {
+    if (savingRef.current) return savingRef.current;
+    if (!pendingPatchesRef.current.size) return Promise.resolve(true);
+    const run = async () => {
+      const rejected: string[] = [];
+      const save = async (batch: CellPatch[]) => {
+        const data = await sendPatches(batch);
+        for (const patch of batch) {
+          inFlightPatchesRef.current.delete(`${patch.row_id}::${patch.field}`);
+        }
+        if (orderIdRef.current !== batch[0].order_id) return;
+        revisionRef.current = data.revision;
+        mergeSavedSheet(data, batch);
+      };
+      try {
+        setSaveState("saving");
+        setError("");
+        while (pendingPatchesRef.current.size) {
+          const targetOrder = [...pendingPatchesRef.current.values()][0].order_id;
+          const batch: CellPatch[] = [];
+          for (const [key, patch] of [...pendingPatchesRef.current]) {
+            if (patch.order_id !== targetOrder) continue;
+            batch.push(patch);
+            pendingPatchesRef.current.delete(key);
+            inFlightPatchesRef.current.set(key, patch);
+          }
+          try {
+            await save(batch);
+          } catch (err) {
+            if (!(err instanceof PatchRejectedError)) throw err;
+            // 하나가 거부돼도 같이 보낸 나머지 입력은 저장한다.
+            for (const patch of batch) {
+              try {
+                await save([patch]);
+              } catch (inner) {
+                if (!(inner instanceof PatchRejectedError)) throw inner;
+                rejected.push(inner.message);
+                inFlightPatchesRef.current.delete(`${patch.row_id}::${patch.field}`);
+              }
+            }
+          }
+        }
+        if (rejected.length) {
+          await loadSheet().catch(() => undefined);
+          setSaveState("error");
+          setError(rejected[0]);
+          return false;
+        }
+        setSaveState("saved");
+        return true;
+      } catch (err) {
+        // 연결 실패 등: 입력을 되돌리지 않고 보관했다가 다시 저장한다.
+        for (const [key, patch] of inFlightPatchesRef.current) {
+          if (!pendingPatchesRef.current.has(key)) pendingPatchesRef.current.set(key, patch);
+        }
+        inFlightPatchesRef.current.clear();
+        setSaveState("error");
+        setError(
+          `저장 실패 — 입력값은 화면에 유지되며 자동으로 다시 저장합니다. (${
+            err instanceof Error ? err.message : "연결 오류"
+          })`,
+        );
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => void flushPendingNowRef.current(), 4000);
+        return false;
+      } finally {
+        savingRef.current = null;
+      }
+    };
+    const task = run();
+    savingRef.current = task;
+    return task;
+  }, [sendPatches, mergeSavedSheet, loadSheet]);
+
+  const flushPendingNow = useCallback((): Promise<boolean> => {
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
-    const batch = Array.from(pendingPatchesRef.current.values());
-    if (!batch.length) return;
-    pendingPatchesRef.current.clear();
-    void flushPatches(batch);
-  }, [flushPatches]);
+    return drainPatches();
+  }, [drainPatches]);
   flushPendingNowRef.current = flushPendingNow;
+
+  // 저장이 끝나지 않은 채 창을 닫으면 브라우저가 먼저 물어보게 한다.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (pendingPatchesRef.current.size || inFlightPatchesRef.current.size) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const schedulePatch = useCallback(
     (rowId: string, field: string, value: unknown) => {
+      if (!orderId) return;
       pendingPatchesRef.current.set(`${rowId}::${field}`, {
+        order_id: orderId,
         row_id: rowId,
         field,
         value,
       });
       if (saveTimer.current) clearTimeout(saveTimer.current);
       setSaveState("saving");
-      saveTimer.current = setTimeout(() => {
-        const batch = Array.from(pendingPatchesRef.current.values());
-        pendingPatchesRef.current.clear();
-        void flushPatches(batch);
-      }, 80);
+      saveTimer.current = setTimeout(() => void flushPendingNowRef.current(), 80);
     },
-    [flushPatches],
+    [orderId],
   );
 
   /** Mark row 검수완료 even when the committed value is unchanged (e.g. re-enter 0). */
   const markRowReviewed = useCallback(
-    (row: DeskRow) => {
-      if (!row?.row_id || !rowNeedsDeskReview(row)) return;
+    (row: DeskRow, committed?: { field: string; value: unknown }) => {
+      if (!row?.row_id) return;
+      if (!committed && !rowNeedsDeskReview(row)) return;
       const field =
-        reviewHighlightKeys(row).has("received_qty")
+        committed?.field ||
+        (reviewHighlightKeys(row).has("received_qty")
           ? "received_qty"
           : reviewHighlightKeys(row).has("order_qty")
             ? "order_qty"
             : reviewHighlightKeys(row).has("missing_qty")
               ? "missing_qty"
-              : "order_qty";
+              : "received_qty");
       const pendingKey = `${row.row_id}::${field}`;
       // Enter 확정 시 onChange가 먼저 넣은 최신 입고수량(예: 2)을
       // stale row(0)로 덮어쓰지 않는다. (거래처 전환 후 0으로 되돌아가는 원인)
-      if (!pendingPatchesRef.current.has(pendingKey)) {
+      if (committed || !pendingPatchesRef.current.has(pendingKey)) {
         const latest =
           sheet?.rows.find((r) => String(r.row_id) === String(row.row_id)) || row;
-        const raw = latest[field];
+        const raw = committed ? committed.value : latest[field];
         const value =
           QTY_KEYS.has(field) && (raw === null || raw === undefined || raw === "")
             ? 0
@@ -1637,11 +1787,13 @@ export default function OrderDeskWorkbench({
       const prevById = new Map(filteredRows.map((r) => [r.row_id, r]));
       const editedIds = new Set<string>();
       const confirmedSameIds = new Set<string>();
+      const changedCells = new Map<string, Record<string, unknown>>();
       for (const op of operations) {
         if (op.type !== "UPDATE") continue;
         const from = op.fromRowIndex ?? 0;
-        const to = op.toRowIndex ?? from;
-        for (let i = from; i <= to; i += 1) {
+        // toRowIndex는 마지막 줄 다음 번호다. 포함하면 바로 아래 줄까지 검수 완료된다.
+        const to = op.toRowIndex ?? from + 1;
+        for (let i = from; i < to; i += 1) {
           const row = next[i];
           const before = prevById.get(String(row?.row_id));
           if (!row || !before) continue;
@@ -1659,6 +1811,10 @@ export default function OrderDeskWorkbench({
               touched = true;
               valueChanged = true;
               editedIds.add(String(row.row_id));
+              changedCells.set(String(row.row_id), {
+                ...changedCells.get(String(row.row_id)),
+                [col.key]: b,
+              });
               schedulePatch(
                 String(row.row_id),
                 col.key,
@@ -1695,15 +1851,14 @@ export default function OrderDeskWorkbench({
       }
       setSheet((prev) => {
         if (!prev) return prev;
-        const byId = new Map(next.map((r) => [String(r.row_id), r]));
         return {
           ...prev,
           rows: prev.rows.map((r) => {
-            const updated = byId.get(String(r.row_id));
-            if (!updated) return r;
+            // 표가 들고 있던 옛날 행으로 다른 입력을 덮지 않도록, 바뀐 칸만 반영한다.
             if (!editedIds.has(String(r.row_id)) && !confirmedSameIds.has(String(r.row_id))) {
-              return updated;
+              return r;
             }
+            const updated: DeskRow = { ...r, ...changedCells.get(String(r.row_id)) };
             const status = String(updated.desk_status || "");
             const nextStatus =
               status === "검수 필요" ||
@@ -1750,8 +1905,7 @@ export default function OrderDeskWorkbench({
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       setSaveState("saved");
     } catch (err) {
       setSaveState("error");
@@ -1770,8 +1924,7 @@ export default function OrderDeskWorkbench({
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       setSaveState("saved");
     } catch (err) {
       setSaveState("error");
@@ -1794,8 +1947,7 @@ export default function OrderDeskWorkbench({
       );
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       setSelectedRowId(null);
       setSaveState("saved");
     } catch (err) {
@@ -1806,6 +1958,7 @@ export default function OrderDeskWorkbench({
 
   const undo = async () => {
     if (!orderId) return;
+    if (!(await flushPendingNow())) return;
     const response = await fetch(`${apiBase}/api/orders/${orderId}/worksheet/undo`, {
       method: "POST",
     });
@@ -1814,8 +1967,7 @@ export default function OrderDeskWorkbench({
       return;
     }
     const data = (await response.json()) as Worksheet;
-    setSheet(data);
-    revisionRef.current = data.revision;
+    applyServerSheet(data);
     setSaveState("saved");
   };
 
@@ -1930,8 +2082,7 @@ export default function OrderDeskWorkbench({
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       const added = [...(data.rows || [])]
         .filter((r) => r.origin === "added")
         .sort((a, b) => Number(a.excel_row) - Number(b.excel_row))[0];
@@ -1983,8 +2134,7 @@ export default function OrderDeskWorkbench({
       });
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       const added = [...(data.rows || [])]
         .filter((r) => r.origin === "added")
         .sort((a, b) => Number(a.excel_row) - Number(b.excel_row))[0];
@@ -2077,8 +2227,7 @@ export default function OrderDeskWorkbench({
       );
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = (await response.json()) as Worksheet;
-      setSheet(data);
-      revisionRef.current = data.revision;
+      applyServerSheet(data);
       setUnregSelectedKey(null);
       setUnregCandidates([]);
       setSaveState("saved");
@@ -2278,6 +2427,9 @@ export default function OrderDeskWorkbench({
     }
     setExportBusy(true);
     try {
+      if (!(await flushPendingNowRef.current())) {
+        throw new Error("저장되지 않은 입력이 있습니다. 저장된 뒤 다시 시도하세요.");
+      }
       const refresh = await fetch(
         `${apiBase}/api/receiving/pipelines/${pipelineId}/refresh?rematch=false`,
         { method: "POST" },
@@ -2812,16 +2964,25 @@ export default function OrderDeskWorkbench({
 
             <div
               className="order-desk-grid"
+              onInput={(event) => {
+                // 0 위에 다시 0을 치면 React onChange가 생략된다. input 이벤트로 같은 값 확정을 감지.
+                if (!activeCell || !(event.target instanceof HTMLInputElement)) return;
+                if (gridColumns[activeCell.col]?.id !== "received_qty") return;
+                const row = filteredRowsRef.current[activeCell.row];
+                const text = event.target.value.trim();
+                if (!row || text === "" || !rowNeedsDeskReview(row)) return;
+                if (!qtyEqual(text, row.received_qty)) return;
+                markRowReviewed(row, { field: "received_qty", value: Number(text) });
+              }}
               onKeyDownCapture={(event) => {
                 // Re-enter same value (esp. 0) often skips onChange — Enter still confirms 검수.
                 if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey) {
                   return;
                 }
                 const row =
-                  selectedRow ||
                   (activeCell
                     ? filteredRowsRef.current[activeCell.row] || filteredRows[activeCell.row]
-                    : null);
+                    : null) || selectedRow;
                 if (!row || !rowNeedsDeskReview(row)) return;
                 const rowId = String(row.row_id);
                 // onChange(값 확정) 이후에 돌리기 — stale 0이 pending 2를 덮지 않게.
@@ -2851,10 +3012,12 @@ export default function OrderDeskWorkbench({
                   height={gridHeight}
                   rowHeight={26}
                   headerRowHeight={30}
-                  rowClassName={({ rowData }) => {
+                  rowClassName={({ rowData, rowIndex }) => {
                     const row = rowData as DeskRow;
                     const tone = rowTone(String(row.desk_status));
                     const classes = [`order-desk-row-${tone}`];
+                    // 화면에 보이는 순서 기준 2,4,6…번째 줄 (필터해도 번갈아 표시).
+                    if (rowIndex % 2 === 1) classes.push("order-desk-row-even");
                     if (row.row_id === selectedRowId) classes.push("order-desk-row-active");
                     const excelRow = Number(row.excel_row);
                     const sim =

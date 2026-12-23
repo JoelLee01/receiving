@@ -9,7 +9,7 @@ from typing import Any
 
 from .ocr import OCRDPI, OCRSource, get_ocr_page
 from .ocr_batch import get_document_status, supplier_candidate_from_filename
-from .ocr_product_parser import parse_product_row_candidate
+from .ocr_product_parser import _money_amount, parse_product_row_candidate
 from .ocr_product_rows import generate_product_row_candidates
 from .ocr_product_validation import validate_product_row
 from .ocr_row_type import classify_row_type
@@ -19,6 +19,25 @@ from .supplier_alias import suppliers_equivalent
 
 # Full phrase only — bare 「미송분」+「발송」칸이 페이지에 따로 있어도 결합하지 않음.
 _PAGE_MISONG_ARRIVED_RE = re.compile(r"미송분\s*발송")
+# 크레파스 등: 「미송분」이 「미송문」으로, 「발송」이 「발」로 갈라져 읽힘.
+_PAGE_MISONG_GARBLED_RE = re.compile(r"미송[분문]\s*발")
+_MISONG_LABEL_RE = re.compile(r"^미송[분문]$")
+_SHIP_LABEL_RE = re.compile(r"^발송?$")
+_PIECE_COUNT_RE = re.compile(r"^(\d{1,3})\s*건$")
+
+
+def _item_box(item: dict[str, Any]) -> list[float] | None:
+    box = item.get("bbox")
+    if isinstance(box, (list, tuple)) and len(box) >= 4:
+        try:
+            return [float(box[0]), float(box[1]), float(box[2]), float(box[3])]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _same_band(a: list[float], b: list[float]) -> bool:
+    return not (a[3] < b[1] or b[3] < a[1])
 
 
 def _page_misong_arrived_markers(
@@ -41,11 +60,124 @@ def _page_misong_arrived_markers(
     for text in parts:
         if not text:
             continue
-        if _PAGE_MISONG_ARRIVED_RE.search(text):
+        if _PAGE_MISONG_ARRIVED_RE.search(text) or _PAGE_MISONG_GARBLED_RE.search(text):
             return ["미송분 발송"]
-        if "미송분발송" in re.sub(r"\s+", "", text):
+        compact = re.sub(r"\s+", "", text)
+        if "미송분발송" in compact or "미송문발송" in compact or "미송문발" in compact:
             return ["미송분 발송"]
+
+    # Split header boxes on the same line: 「미송문」 next to 「발」.
+    boxed: list[tuple[str, list[float]]] = []
+    for item in page_data.get("items") or []:
+        text = re.sub(r"\s+", "", str(item.get("text") or ""))
+        box = _item_box(item)
+        if text and box:
+            boxed.append((text, box))
+    labels = [(text, box) for text, box in boxed if _MISONG_LABEL_RE.fullmatch(text)]
+    ships = [(text, box) for text, box in boxed if _SHIP_LABEL_RE.fullmatch(text)]
+    for _label, label_box in labels:
+        for _ship, ship_box in ships:
+            if not _same_band(label_box, ship_box):
+                continue
+            gap = ship_box[0] - label_box[2]
+            if -12 <= gap <= 28:
+                return ["미송분 발송"]
     return []
+
+
+def _page_piece_summary(page_data: dict[str, Any]) -> tuple[int, int] | None:
+    """Read slip footer 「1건」 and the amount on that same line."""
+    items = list(page_data.get("items") or [])
+    counts: list[tuple[int, list[float] | None]] = []
+    for item in items:
+        text = re.sub(r"\s+", "", str(item.get("text") or ""))
+        match = _PIECE_COUNT_RE.fullmatch(text)
+        if match:
+            counts.append((int(match.group(1)), _item_box(item)))
+    if len(counts) != 1:
+        return None
+    count, count_box = counts[0]
+    if count < 1:
+        return None
+    amounts: list[int] = []
+    for item in items:
+        amount = _money_amount(str(item.get("text") or ""))
+        if amount is None:
+            continue
+        box = _item_box(item)
+        if count_box and box and not _same_band(count_box, box):
+            continue
+        if count_box and box and box[0] + 8 < count_box[0]:
+            continue
+        amounts.append(amount)
+    if len(amounts) != 1:
+        return None
+    return count, amounts[0]
+
+
+def _row_unit_amount(row: dict[str, Any]) -> int | None:
+    amounts: list[int] = []
+    for text in row.get("raw_texts") or []:
+        amount = _money_amount(str(text))
+        if amount is not None:
+            amounts.append(amount)
+    if len(amounts) == 1:
+        return amounts[0]
+    return None
+
+
+def _recover_missing_quantities(
+    rows: list[dict[str, Any]],
+    page_data: dict[str, Any],
+) -> None:
+    """Fill a missing qty only when the slip footer count and amount prove it.
+
+    크레파스: 수량 칸이 OCR에서 빠지고 단가 11,000 · 소계 1건 11,000이면 수량 1.
+    """
+    summary = _page_piece_summary(page_data)
+    if summary is None:
+        return
+    count, amount = summary
+    products = [
+        row
+        for row in rows
+        if row.get("row_candidate_status") == "candidate" and isinstance(row.get("fields"), dict)
+    ]
+    missing = [
+        row
+        for row in products
+        if ((row.get("fields") or {}).get("quantity") or {}).get("value") is None
+    ]
+    if not missing:
+        return
+
+    def _set_qty(row: dict[str, Any], qty: int, reason: str) -> None:
+        fields = dict(row.get("fields") or {})
+        quantity = dict(fields.get("quantity") or {})
+        quantity["value"] = qty
+        quantity["status"] = "extracted"
+        quantity["reasons"] = list(dict.fromkeys(list(quantity.get("reasons") or []) + [reason]))
+        fields["quantity"] = quantity
+        row["fields"] = fields
+
+    if len(products) == 1 and len(missing) == 1:
+        unit = _row_unit_amount(missing[0])
+        if unit and count * unit == amount:
+            _set_qty(missing[0], count, "quantity_inferred_from_slip_piece_count")
+        return
+
+    if len(missing) != len(products) or len(products) != count:
+        return
+    units: list[int] = []
+    for row in products:
+        unit = _row_unit_amount(row)
+        if unit is None:
+            return
+        units.append(unit)
+    if sum(units) != amount:
+        return
+    for row in products:
+        _set_qty(row, 1, "quantity_inferred_from_slip_piece_count")
 
 
 BackendPath = Path(__file__).resolve().parents[1]
@@ -187,6 +319,47 @@ def structure_ocr_page_data(
             row["review_required"] = validation["review_required"]
             row["review_reasons"] = validation["review_reasons"]
         analyzed_rows.append(row)
+
+    _recover_missing_quantities(analyzed_rows, page_data)
+    for row in analyzed_rows:
+        if row.get("row_candidate_status") != "candidate":
+            continue
+        quantity = ((row.get("fields") or {}).get("quantity") or {})
+        if "quantity_inferred_from_slip_piece_count" not in (quantity.get("reasons") or []):
+            continue
+        row_type = classify_row_type(
+            combined_text=str(row.get("combined_text") or ""),
+            fields=row.get("fields"),
+            raw_texts=row.get("raw_texts") or [],
+        )
+        row["row_type"] = row_type["row_type"]
+        row["row_type_confidence"] = row_type["row_type_confidence"]
+        validation = validate_product_row(
+            fields=row.get("fields"),
+            row_candidate_status=row["row_candidate_status"],
+            is_product_row_candidate=row.get("is_product_row_candidate"),
+            supplier_confirmed=supplier_confirmed,
+            source_verified=False,
+            size_not_applicable=True,
+            existing_review_reasons=list(row.get("review_reasons") or []),
+        )
+        row["decision"] = validation["decision"]
+        row["auto_confirmable"] = validation["auto_confirmable"]
+        row["required_field_issues"] = validation["required_field_issues"]
+        if row_type["review_required"] or row_type["row_type"] == "unknown":
+            row["auto_confirmable"] = False
+            row["decision"] = "review_required"
+            row["review_required"] = True
+            row["review_reasons"] = list(
+                dict.fromkeys(
+                    validation["review_reasons"]
+                    + row_type["reasons"]
+                    + ["row_type_unknown_blocks_auto"]
+                )
+            )
+        else:
+            row["review_required"] = validation["review_required"]
+            row["review_reasons"] = validation["review_reasons"]
 
     product_rows = [
         row for row in analyzed_rows if row["row_candidate_status"] == "candidate"

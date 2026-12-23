@@ -29,6 +29,11 @@ _MISONG_PREFIX = re.compile(
     r"^(?:※|＊|\*|m\s*\+|m\s*[-–—]|미송\s*[-:]?)\s*",
     re.IGNORECASE,
 )
+# Style code then marker: "8184 M+ 보카시ops". Do not strip a bare * inside a name.
+_MISONG_INLINE = re.compile(
+    r"(?:^|\s)(※|＊|m\s*\+|m\s*[-–—])(?=\s|$)",
+    re.IGNORECASE,
+)
 _DATE_TAIL = re.compile(
     r"(?:^|\s)(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{2}[-./]\d{1,2}[-./]\d{2,4})\s*$"
 )
@@ -485,6 +490,13 @@ def _strip_misong_prefix(text: str) -> tuple[str, list[str]]:
             break
         markers.append(match.group(0).strip())
         current = current[match.end() :].strip()
+    # "8184 M+ 보카시ops/아어/F" — marker sits after the style code, not at the start.
+    inline = list(_MISONG_INLINE.finditer(current))
+    if inline:
+        for match in inline:
+            markers.append(match.group(1).strip())
+        current = _MISONG_INLINE.sub(" ", current)
+        current = re.sub(r"\s+", " ", current).strip()
     return current, markers
 
 
