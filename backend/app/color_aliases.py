@@ -99,6 +99,7 @@ COLOR_ALIASES: dict[str, str] = {
     "베": "베이지",
     "아": "아이보리",
     "아이": "아이보리",
+    "아어": "아이보리",  # 재미주 등: 아이보리 OCR이 아어로 잘림
     "오트": "오트밀",
     "밤": "브라운",
     # Compound abbreviations

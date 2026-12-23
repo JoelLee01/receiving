@@ -125,6 +125,64 @@ class MisongMarkerTests(unittest.TestCase):
         self.assertFalse(line["include_in_receiving_csv"])
         self.assertIn("row_asterisk_overrides_page_misong_portion_shipped", line["reasons"])
 
+    def test_garbled_misong_header_and_missing_qty_receive_one(self) -> None:
+        from app.ocr_structure import structure_ocr_page_data
+
+        page = {
+            "filename": "크레파스.pdf",
+            "page": 1,
+            "items": [
+                {"item_id": 1, "text": "미송문", "bbox": [439, 442, 532, 483], "confidence": 0.82},
+                {"item_id": 2, "text": "발", "bbox": [527, 443, 594, 482], "confidence": 0.45},
+                {"item_id": 3, "text": "헤라니트/핑크/FREE", "bbox": [30, 577, 273, 608], "confidence": 0.99},
+                {"item_id": 4, "text": "11,000", "bbox": [278, 600, 367, 639], "confidence": 0.92},
+                {"item_id": 5, "text": "2026-12-22", "bbox": [447, 600, 592, 636], "confidence": 0.99},
+                {"item_id": 6, "text": "발송소계", "bbox": [77, 656, 198, 688], "confidence": 0.99},
+                {"item_id": 7, "text": "1건", "bbox": [321, 653, 369, 690], "confidence": 0.99},
+                {"item_id": 8, "text": "11,000", "bbox": [507, 654, 593, 691], "confidence": 0.93},
+            ],
+        }
+        structured = structure_ocr_page_data(
+            page,
+            run_id="run-crepas",
+            document_id="doc-crepas",
+            page_number=1,
+            dpi=200,
+            source="rendered",
+            filename="크레파스.pdf",
+            supplier_display_name="크레파스",
+            supplier_status="confirmed",
+        )
+        products = [
+            row
+            for row in structured["rows"]
+            if row.get("row_candidate_status") == "candidate"
+        ]
+        self.assertEqual(len(products), 1)
+        row = products[0]
+        self.assertIn("미송분 발송", row.get("misong_markers") or [])
+        self.assertEqual((row.get("fields") or {}).get("quantity", {}).get("value"), 1)
+        self.assertTrue(row.get("auto_confirmable"))
+
+        run = _match_run("헤라니트/핑크/FREE", qty=1)
+        ocr = run["matches"][0]["ocr_product"]
+        ocr["combined_text"] = "헤라니트/핑크/FREE 11,000"
+        ocr["raw_texts"] = ["헤라니트/핑크/FREE", "11,000"]
+        ocr["misong_markers"] = ["미송분 발송"]
+        ocr["product_name"] = "헤라니트"
+        ocr["color"] = "핑크"
+        ocr["size"] = "FREE"
+        run["matches"][0]["order_row"]["product_name"] = "헤라니트"
+        run["matches"][0]["order_row"]["option"] = "핑크"
+        run["matches"][0]["order_row"]["order_qty"] = 0
+        run["matches"][0]["order_row"]["missing_qty"] = 1
+        with patch.object(rules, "load_match_run", return_value=run):
+            with patch.object(rules, "load_alias_store", return_value={"entries": []}):
+                line = rules.apply_receiving_rules("run-1")["lines"][0]
+        self.assertEqual(line["received_qty"], 1)
+        self.assertEqual(line["process_status"], "misong_portion_shipped")
+        self.assertTrue(line["include_in_receiving_csv"])
+
     def test_normal_receive(self) -> None:
         line = self._apply("니트가디건/블랙/F 3", qty=3)["lines"][0]
         self.assertEqual(line["received_qty"], 3)

@@ -82,7 +82,15 @@ _ACCOUNT_HINT = re.compile(
 _DATE_TOKEN = re.compile(r"\d{2,4}[-./]\d{1,2}[-./]\d{1,2}")
 _SALE_SUMMARY = re.compile(
     r"^\*?[*※]?\s*판매(?:\s*[-·.]?\s*\d*\s*품?)?\s*$"
-    r"|^\*?[*※]?\s*판매\s*[-·.]",
+    r"|^\*?[*※]?\s*판매\s*[-·.]"
+    r"|^[-–—\s]*판매[-–—\s]*\d*\s*품",
+    re.IGNORECASE,
+)
+_NON_PRODUCT_SUMMARY = re.compile(
+    r"미송\s*접수"
+    r"|온라인\s*[결겹]\s*제"
+    r"|발송\s*소계"
+    r"|미발송\s*소계",
     re.IGNORECASE,
 )
 
@@ -327,7 +335,9 @@ def _looks_like_header(normalized: str, text: str) -> bool:
     without_dates = _DATE_TOKEN.sub(" ", text)
     if _PHONE.search(without_dates) or _ACCOUNT_HINT.search(without_dates):
         return True
-    if _SALE_SUMMARY.match(text.strip()):
+    if _SALE_SUMMARY.match(text.strip()) or _SALE_SUMMARY.search(text.strip()):
+        return True
+    if _NON_PRODUCT_SUMMARY.search(text):
         return True
     # Bare "판매 … amount" without a real product title.
     if re.match(r"^\*?[*※]?\s*판매\b", text.strip()) and not re.search(

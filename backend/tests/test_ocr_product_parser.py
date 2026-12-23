@@ -379,6 +379,23 @@ class OCRProductParserTests(unittest.TestCase):
                 {**candidate, "is_product_row_candidate": None}
             )
 
+    def test_style_code_m_plus_and_garbled_ivory_are_separated(self) -> None:
+        # 재미주: "8184 M+ 보카시ops/아어/F" → 상품명에서 M+ 분리, 아어=아이보리.
+        candidate = _candidate(
+            [
+                (1, "8184 M+ 보카시ops/아어/F", [5, 10, 335, 40]),
+                (2, "20,000", [340, 10, 410, 40]),
+                (3, "1", [420, 10, 440, 40]),
+                (4, "20,000", [450, 10, 520, 40]),
+            ]
+        )
+        parsed = parse_product_row_candidate(candidate)
+        self.assertIn("M+", parsed["misong_markers"])
+        self.assertNotIn("M+", parsed["fields"]["product_name"]["value"] or "")
+        self.assertIn("보카시", parsed["fields"]["product_name"]["value"] or "")
+        self.assertEqual(parsed["fields"]["color"]["value"], "아이보리")
+        self.assertEqual(parsed["fields"]["quantity"]["value"], 1)
+
     def test_input_is_not_mutated_and_results_are_deterministic(self) -> None:
         case = self.fixture["cases"][0]
         candidate = self._find_candidate(case)

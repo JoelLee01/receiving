@@ -199,6 +199,21 @@ class OCRRowStructureTests(unittest.TestCase):
                 self.assertTrue(candidate["review_required"])
                 self.assertIn("subtotal_or_total_text", candidate["review_reasons"])
 
+    def test_misong_receipt_and_dashed_sale_summary_are_not_products(self) -> None:
+        page = {
+            "page": 1,
+            "items": [
+                {"item_id": 1, "text": "미송접수 1품 1 20,000", "bbox": [0, 0, 220, 24]},
+                {"item_id": 2, "text": "--- 판매--- 2품 5 100,000", "bbox": [0, 40, 260, 64]},
+                {"item_id": 3, "text": "온라인겹제: 120,000", "bbox": [0, 80, 200, 104]},
+            ],
+        }
+        candidates = generate_product_row_candidates(page)
+        self.assertEqual(len(candidates), 3)
+        for candidate in candidates:
+            with self.subTest(text=candidate["combined_text"]):
+                self.assertNotEqual(candidate["row_candidate_status"], "candidate")
+
     def test_uncertain_and_fragmented_rows_require_review(self) -> None:
         page = {
             "page": 1,
