@@ -1992,6 +1992,11 @@ code { font-size: 12px; color: var(--muted); }
   color: #1e3a8a;
   font-weight: 700;
 }
+/* 짝수 줄 옅은 회색. 칸 기본 배경만 바꾸므로 검수(노랑)·유사도 색이 항상 위에 보인다. */
+.order-desk-grid .order-desk-row-even {
+  --dsg-cell-background-color: #eef0f3;
+  --dsg-cell-disabled-background-color: #eef0f3;
+}
 .order-desk-grid .order-desk-row-active { outline: 1px solid #93c5fd; }
 .order-desk-grid .order-desk-row-ok { background: #f0fdf4; }
 .order-desk-grid .order-desk-row-review { background: #fefce8; }
