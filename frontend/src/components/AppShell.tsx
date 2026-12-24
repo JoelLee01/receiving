@@ -129,12 +129,12 @@ export default function AppShell({
 
       <div className="saip-main">
         {deskFocus ? (
-          <header className="saip-topbar" aria-label="동대문 사입입고">
+          <header className="saip-topbar" aria-label="OCR 입고">
             <div className="saip-topbar-brand">
               <span className="saip-topbar-mark" aria-hidden="true">
                 入
               </span>
-              <strong>동대문 사입입고</strong>
+              <strong>OCR 입고</strong>
             </div>
             <div className="saip-topbar-status">
               <p className={`saip-health ${healthClass}`}>
