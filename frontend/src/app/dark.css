@@ -1,0 +1,296 @@
+/*
+ * 다크 모드. <html data-theme="dark"> 일 때만 적용되므로 밝은 화면에는 영향이 없다.
+ * 색 뜻(정상=초록, 검수=노랑, 교환=주황, 오류=빨강)은 밝은 화면과 같다.
+ */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ink: #e5edf8;
+  --muted: #93a4bd;
+  --line: #26344a;
+  --surface: #111c2e;
+  --surface-2: #17243a;
+  --canvas: #0b1322;
+  --navy-3: #cbd5e1;
+  --accent: #3b82f6;
+  --accent-dark: #7cb0ff;
+  --accent-soft: #172a4d;
+  --blue: #60a5fa;
+  --blue-soft: #172a4d;
+  --green-soft: #0f2e27;
+  --amber-soft: #33270d;
+
+  a:not(.saip-install-download) { color: var(--accent-dark); }
+
+  input:not(.dsg-input):not([type="checkbox"]),
+  select,
+  textarea {
+    background-color: var(--surface);
+    color: var(--ink);
+    border-color: var(--line);
+  }
+
+  /* ——— 상단 · 업로드 ——— */
+  .saip-switch { background: #475569; }
+  .saip-theme-toggle[aria-checked="true"] .saip-switch { background: var(--accent); }
+  .saip-topbar-status .saip-health { background: var(--surface-2); }
+
+  .saip-offline-banner,
+  .saip-agent-banner.is-bad {
+    background: #2e1d0e;
+    border-color: #7c4a1d;
+    color: #fdba74;
+  }
+  .saip-offline-banner strong,
+  .saip-agent-banner.is-bad strong { color: #fdba74; }
+  .saip-agent-banner.is-ok {
+    background: var(--green-soft);
+    border-color: #14603f;
+    color: #6ee7b7;
+  }
+  .saip-agent-banner.is-ok strong { color: #6ee7b7; }
+  .saip-pair-error { color: #fca5a5; }
+  .saip-install-panel { color: var(--ink); }
+  .saip-install-head p,
+  .saip-install-cols ol,
+  .saip-install-cols ul,
+  .saip-install-meta small,
+  .saip-install-checksum,
+  .saip-install-checksum code { color: var(--muted); }
+  .saip-install-update { background: #2e1d0e; color: #fdba74; }
+
+  .wb-upload-zone { border-color: #34466a; }
+  .wb-upload.is-dragover .wb-upload-zone,
+  .wb-upload.is-busy .wb-upload-zone { border-color: var(--accent); }
+  .wb-btn-secondary:hover:not(:disabled),
+  .wb-result-actions button:hover:not(:disabled) { background: var(--surface-2); }
+  .wb-btn-primary { background: #2563eb; }
+  .wb-btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+  .wb-chip-btn { border-color: #2b4a7e; }
+  .wb-progress.is-ok { color: #34d399; }
+  .wb-progress.is-fail { color: #f87171; }
+  .wb-result-banner { border-color: #14603f; }
+  .wb-result-banner p { color: #34d399; }
+  .wb-danger-btn { background: #2a1519; border-color: #7f1d1d; color: #fca5a5; }
+  .wb-danger-btn:hover:not(:disabled) { background: #3b1a20; }
+  .wb-alert.is-error { background: #2a1519; border-color: #7f1d1d; color: #fca5a5; }
+  .wb-alert.is-info { border-color: #2b4a7e; color: #bfdbfe; }
+  .wb-spinner { border-color: #1e3a64; border-top-color: var(--accent); }
+
+  /* ——— 요약 카드 ——— */
+  .wb-kpi.tone-teal strong { color: #2dd4bf; }
+  .wb-kpi.tone-green strong { color: #34d399; }
+  .wb-kpi.tone-amber strong { color: #fbbf24; }
+  .wb-kpi.tone-red { background: #2a1519; border-color: #7f1d1d; }
+  .wb-kpi.tone-red strong { color: #f87171; }
+
+  /* ——— 발주 작업대 ——— */
+  .wb-desk-embed,
+  .order-desk-grid,
+  .order-desk-ocr-drawer,
+  .order-desk-filter-pop { background: var(--surface); }
+  .order-desk-ocr-drawer,
+  .order-desk-filter-pop { border-color: var(--line); }
+
+  .order-desk-embedded-meta,
+  .order-desk-toolbar,
+  .order-desk-janggi-rail-head,
+  .order-desk-match-scores,
+  .order-desk-ocr-detail pre { background: var(--surface-2); border-color: var(--line); }
+  .order-desk-janggi-stage { background: var(--canvas); }
+
+  .order-desk-misong-btn,
+  .order-desk-filters button,
+  .order-desk-janggi-rail-head button,
+  .order-desk-filter-actions button,
+  .order-desk-filter-pop > button,
+  .order-desk-ocr-actions button,
+  .order-desk-ocr-links button,
+  .order-desk-link-box button,
+  .order-desk-pdf-ocr > button,
+  .order-desk-modal header button,
+  .order-desk-modal-secondary-btn {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+  .order-desk-filter-actions button.is-active,
+  .order-desk-ocr-links button.is-active {
+    background: #1e3a64;
+    border-color: #3b82f6;
+    color: #dbeafe;
+  }
+  .order-desk-misong-btn.is-warn,
+  .order-desk-toolbar button.is-warn {
+    background: #2e1d0e;
+    border-color: #7c4a1d;
+    color: #fdba74;
+  }
+
+  .order-desk-stats,
+  .order-desk-save,
+  .order-desk-slicer-head span,
+  .order-desk-filter-list label em,
+  .order-desk-filter-item em,
+  .order-desk-colfilter,
+  .order-desk-gutter,
+  .order-desk-empty,
+  .order-desk-ocr .muted,
+  .order-desk-ocr-edit label,
+  .order-desk-match-scores li span,
+  .order-desk-match-scores h4 { color: var(--muted); }
+  .order-desk-save.is-saving { color: #fbbf24; }
+  .order-desk-save.is-saved { color: #34d399; }
+  .order-desk-save.is-error,
+  .order-desk-pdf-missing { color: #f87171; }
+  .order-desk-colfilter.is-active,
+  .order-desk-colfilter:hover,
+  .order-desk-match-suggest,
+  .order-desk-exports a { color: var(--accent-dark); }
+  .order-desk-error { background: #2a1519; color: #fca5a5; }
+
+  /* 오른쪽 거래처·상품 목록 */
+  .order-desk-filter-list label.tone-ok,
+  .order-desk-filter-item.tone-ok { background: rgba(16, 185, 129, 0.1); }
+  .order-desk-filter-list label.tone-review,
+  .order-desk-filter-item.tone-review { background: rgba(202, 138, 4, 0.2); }
+  .order-desk-filter-list label.tone-missing,
+  .order-desk-filter-item.tone-missing { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
+  .order-desk-filter-list label.tone-block,
+  .order-desk-filter-item.tone-block { background: rgba(220, 38, 38, 0.2); }
+  .order-desk-filter-list label.tone-wait,
+  .order-desk-filter-item.tone-wait { background: transparent; }
+  .order-desk-filter-item.is-selected { background: #1e3a64; outline-color: #3b82f6; }
+
+  /* 엑셀 표 */
+  .dsg-container {
+    --dsg-border-color: #26344a;
+    --dsg-cell-background-color: #111c2e;
+    --dsg-cell-disabled-background-color: #111c2e;
+    --dsg-header-text-color: #93a4bd;
+    --dsg-header-active-text-color: #e5edf8;
+    --dsg-selection-background-color: rgba(96, 165, 250, 0.1);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .dsg-input { color: inherit; }
+  .dsg-context-menu { background: var(--surface-2); color: var(--ink); }
+  .dsg-context-menu-item:hover { background: #1e3a64; }
+  .order-desk-grid .order-desk-row-even {
+    --dsg-cell-background-color: #17243a;
+    --dsg-cell-disabled-background-color: #17243a;
+  }
+  .order-desk-grid .order-desk-row-ok { background: #0f2a24; }
+  .order-desk-grid .order-desk-row-review { background: #2c2710; }
+  .order-desk-grid .order-desk-row-block { background: #2a1519; }
+  .order-desk-grid .order-desk-row-wait { background: var(--surface); }
+  .order-desk-grid .order-desk-row-exchange { background: #2e1d0e; }
+  .order-desk-grid .order-desk-row-exchange .tone-text,
+  .tone-text.tone-exchange { color: #fb923c; }
+  .order-desk-grid .order-desk-cell-exchange { color: #fb923c !important; }
+  .tone-text.tone-ok { color: #34d399; }
+  .tone-text.tone-review { color: #facc15; }
+  .tone-text.tone-block { color: #f87171; }
+  .tone-text.tone-wait { color: var(--muted); }
+  .order-desk-gutter.is-active { background: #1e3a64; color: #bfdbfe; }
+  .order-desk-cell-review,
+  .dsg-cell.order-desk-cell-review,
+  .order-desk-option-cell-wrap.order-desk-cell-review {
+    background: #66540c !important;
+    color: #fef9c3;
+  }
+  .order-desk-row-sim td,
+  .dsg-row.order-desk-row-sim,
+  .dsg-row.order-desk-row-sim .dsg-cell {
+    background: color-mix(in srgb, var(--sim-color, #db2777) 24%, #111c2e) !important;
+  }
+  /* 유사도 줄 안에서도 검수 칸은 노랑을 유지한다 (밝은 화면과 같은 우선순위). */
+  .order-desk-option-input { background: var(--surface); color: var(--ink); }
+
+  /* 미송확인 · 교환 · 미등록 */
+  .order-desk-misong-strip { background: #2b2410; border-color: #6b5310; }
+  .order-desk-misong-strip header strong,
+  .order-desk-misong-strip header em { color: #fcd34d; }
+  .order-desk-misong-strip header span { color: #e0b43c; }
+  .order-desk-misong-strip header button {
+    background: var(--surface);
+    border-color: #a16207;
+    color: #fcd34d;
+  }
+  .order-desk-defect { background: #2e1d0e; border-color: #9a4b14; }
+  .order-desk-defect header strong,
+  .order-desk-defect li button em { color: #fdba74; }
+  .order-desk-defect header span { color: #fb923c; }
+  .order-desk-defect li button { background: var(--surface); border-color: #5a3517; }
+  .order-desk-defect li button:hover { background: #3a2410; border-color: #fb923c; }
+  .order-desk-defect-tag { background: #3a2410; border-color: #9a4b14; color: #fdba74; }
+
+  .order-desk-unregistered { background: #22163a; border-color: #5b3b8c; }
+  .order-desk-unregistered h3,
+  .order-desk-unreg-candidates button,
+  .order-desk-ocr-links.is-unregistered button strong { color: #d8b4fe; }
+  .order-desk-unregistered .muted,
+  .order-desk-ocr-links.is-unregistered button span { color: #c4b5fd; }
+  .order-desk-ocr-links.is-unregistered button,
+  .order-desk-unreg-candidates button,
+  .order-desk-unreg-search button,
+  .order-desk-unreg-actions .order-desk-ocr-actions button {
+    background: var(--surface);
+    border-color: #5b3b8c;
+  }
+  .order-desk-ocr-links.is-unregistered button.is-active { background: #35215a; border-color: #a855f7; }
+
+  /* 팝업 */
+  .order-desk-modal { background: var(--surface); border-color: var(--line); }
+  .order-desk-modal header h2,
+  .order-desk-modal-checklist label { color: var(--ink); }
+  .order-desk-modal header p,
+  .order-desk-modal-empty { color: var(--muted); }
+  .order-desk-modal-copy,
+  .wb-copy-block,
+  .receiving-misong-copy,
+  .order-desk-modal-checklist { background: var(--surface-2); border-color: var(--line); }
+  .order-desk-modal header .order-desk-modal-copy-btn,
+  .order-desk-modal-copy-btn { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+  /* ——— 검수 · 기타 화면 ——— */
+  .analysis-source-panel,
+  .analysis-results-panel,
+  .wb-exception-list li { background: var(--surface); }
+  .supplier-review-bar,
+  .analysis-stats > div,
+  .auto-result-grid > div,
+  .field-chip,
+  .row-kind,
+  .wb-badge.is-muted,
+  .option-suggest-box { background: var(--surface-2); color: var(--ink); }
+  .analysis-zoom-btn,
+  .analysis-zoom-reset,
+  .analysis-filters button,
+  .analysis-row-card,
+  .analysis-detail,
+  .option-suggest-list li { background: var(--surface); border-color: var(--line); }
+  .analysis-zoom-btn:hover:not(:disabled),
+  .analysis-zoom-reset:hover { background: var(--surface-2); }
+  .analysis-filters button.is-active { background: #2563eb; border-color: #2563eb; color: #fff; }
+  .analysis-row-card.is-selected { background: var(--accent-soft); border-color: var(--accent); }
+  .field-chip.field-missing,
+  .field-chip.field-uncertain { background: var(--amber-soft); border-color: #a16207; }
+  .analysis-image-viewport { background: var(--canvas); }
+  .analysis-error { background: #2a1519; border-color: #7f1d1d; color: #fca5a5; }
+  .analysis-notice { border-color: #2b4a7e; color: #bfdbfe; }
+  .wb-table td { border-bottom-color: var(--line); }
+  .wb-badge.is-ok,
+  .row-kind.kind-sale { background: var(--green-soft); color: #34d399; }
+  .wb-badge.is-warn,
+  .wb-count,
+  .row-kind.kind-review_required,
+  .row-kind.kind-unreviewed { background: var(--amber-soft); color: #fbbf24; }
+  .wb-badge.is-wait { color: #93c5fd; }
+  .row-kind.kind-return,
+  .row-kind.kind-exchange { background: #3b1a20; color: #fca5a5; }
+  .wb-session-banner { background: var(--accent-soft); border-color: #2b4a7e; color: #bfdbfe; }
+  .wb-session-banner strong { color: #93c5fd; }
+  .wb-danger-banner { background: #2a1519; border-color: #7f1d1d; color: #fca5a5; }
+  .wb-danger-banner strong { color: #fca5a5; }
+}
