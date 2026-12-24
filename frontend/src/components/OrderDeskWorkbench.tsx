@@ -172,6 +172,27 @@ export type DeskLiveStats = {
   defectExchange: number;
   /** 교환 처리 strip / KPI (desk_status === 교환). */
   exchangeProcess: number;
+  /** 입고 계산 완료 필터와 같은 작업대 행 수 (desk_status === 정상 입고). */
+  receivedDone: number;
+  /** 미송 처리 필터와 같은 작업대 행 수 (desk_status === 미송). */
+  misongDone: number;
+};
+
+export type DeskKpiFilter =
+  | "linked"
+  | "unlinked"
+  | "review"
+  | "received"
+  | "misong"
+  | "exchange";
+
+export const DESK_KPI_FILTER_LABEL: Record<DeskKpiFilter, string> = {
+  linked: "발주 옵션 연결",
+  unlinked: "발주 옵션 미연결",
+  review: "검수 필요",
+  received: "입고 계산 완료",
+  misong: "미송 처리",
+  exchange: "교환 처리",
 };
 
 type Props = {
@@ -188,6 +209,9 @@ type Props = {
   onDeskStats?: (stats: DeskLiveStats) => void;
   /** Hide top toolbar (검색/상태/내보내기 링크 등) when embedded on main workbench. */
   embedded?: boolean;
+  /** 상단 KPI 카드가 고른 작업대 행 필터. */
+  kpiFilter?: DeskKpiFilter | null;
+  onKpiFilterClear?: () => void;
 };
 
 const QTY_KEYS = new Set(["order_qty", "missing_qty", "exchange_qty", "received_qty", "ocr_link_count"]);
@@ -446,6 +470,25 @@ function rowNeedsDeskReview(row: DeskRow): boolean {
   return reviewHighlightKeys(row).size > 0;
 }
 
+/** KPI 카드 클릭 시 작업대 행을 고르는 화면 조건. 집계 로직은 바꾸지 않는다. */
+export function rowMatchesDeskKpi(row: DeskRow, filter: DeskKpiFilter | null | undefined): boolean {
+  if (!filter) return true;
+  if (row.row_status && row.row_status !== "active") return false;
+  const status = String(row.desk_status || "");
+  if (filter === "linked") return Number(row.ocr_link_count) > 0;
+  if (filter === "review") return rowNeedsDeskReview(row);
+  if (filter === "unlinked") {
+    if (Number(row.ocr_link_count) > 0) return false;
+    if (DESK_DONE.has(status)) return false;
+    if (Number(row.order_qty || 0) === 0 && status !== "발주 옵션 연결") return false;
+    return rowNeedsDeskReview(row);
+  }
+  if (filter === "received") return status === "정상 입고";
+  if (filter === "misong") return status === "미송";
+  if (filter === "exchange") return status === "교환";
+  return true;
+}
+
 /** Single-click replaces selection; Ctrl/Meta adds/toggles. Re-click sole item clears. */
 function applyExclusiveSelect(current: string[], name: string, multi: boolean): string[] {
   if (multi) {
@@ -467,6 +510,8 @@ export default function OrderDeskWorkbench({
   onExportReady,
   onDeskStats,
   embedded = false,
+  kpiFilter = null,
+  onKpiFilterClear,
 }: Props) {
   const documents = useMemo(() => {
     if (!pipelineDocumentIds?.length) return allDocuments;
@@ -1103,6 +1148,7 @@ export default function OrderDeskWorkbench({
     const counts = new Map<string, number>();
     for (const row of sheet.rows) {
       if (row.row_status !== "active") continue;
+      if (!rowMatchesDeskKpi(row, kpiFilter)) continue;
       if (
         selectedSuppliers.length &&
         !selectedIncludesSupplier(selectedSuppliers, String(row.supplier || ""))
@@ -1115,13 +1161,24 @@ export default function OrderDeskWorkbench({
     return [...counts.entries()]
       .map(([name, total]) => ({ name, total }))
       .sort((a, b) => a.name.localeCompare(b.name, "ko"));
-  }, [sheet, selectedSuppliers]);
+  }, [sheet, selectedSuppliers, kpiFilter]);
 
   const productFilterOptions = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return productStats;
     return productStats.filter((p) => p.name.toLowerCase().includes(q));
   }, [productStats, productSearch]);
+
+  const kpiSupplierNames = useMemo(() => {
+    if (!kpiFilter || !sheet) return null;
+    const names = new Set<string>();
+    for (const row of sheet.rows) {
+      if (!rowMatchesDeskKpi(row, kpiFilter)) continue;
+      const name = String(row.supplier || "").trim();
+      if (name) names.add(name);
+    }
+    return names;
+  }, [sheet, kpiFilter]);
 
   const supplierFilterOptions = useMemo(() => {
     const q = supplierSearch.trim().toLowerCase();
@@ -1131,12 +1188,13 @@ export default function OrderDeskWorkbench({
       if (supplierStatusQuick === "review" && tone !== "review") return false;
       if (supplierStatusQuick === "missing_pdf" && tone !== "missing") return false;
       if (q && !s.name.toLowerCase().includes(q)) return false;
+      if (kpiSupplierNames && !kpiSupplierNames.has(s.name)) return false;
       return true;
     });
     // 장끼없음은 항상 하단 (검수필요 → 정상등록 → 장끼없음).
     // 방금 검수를 마친 거래처는 다른 거래처를 고를 때까지 이전 자리에 둔다.
     return sortSupplierStats(filtered, supplierSortHold);
-  }, [supplierStats, supplierSearch, supplierStatusQuick, supplierSortHold]);
+  }, [supplierStats, supplierSearch, supplierStatusQuick, supplierSortHold, kpiSupplierNames]);
 
   const misongConfirmSuppliers = useMemo(() => {
     const forceZero = (name: string) => {
@@ -1335,6 +1393,7 @@ export default function OrderDeskWorkbench({
       ) {
         return false;
       }
+      if (!rowMatchesDeskKpi(row, kpiFilter)) return false;
       if (selectedProducts.length) {
         const pname = String(row.product_name || "").trim() || "(상품명 없음)";
         if (!selectedProducts.includes(pname)) return false;
@@ -1373,6 +1432,7 @@ export default function OrderDeskWorkbench({
     optionQuery,
     search,
     statusFilter,
+    kpiFilter,
   ]);
 
   // Grid cell index can stay put while filtered rows change — rebind selection/PDF/OCR.
@@ -1682,6 +1742,8 @@ export default function OrderDeskWorkbench({
         linked: 0,
         defectExchange: 0,
         exchangeProcess: 0,
+        receivedDone: 0,
+        misongDone: 0,
       });
       return;
     }
@@ -1701,6 +1763,8 @@ export default function OrderDeskWorkbench({
       linked,
       defectExchange: defectExchangeRows.length,
       exchangeProcess: exchangeProcessRows.length,
+      receivedDone: active.filter((r) => String(r.desk_status || "") === "정상 입고").length,
+      misongDone: active.filter((r) => String(r.desk_status || "") === "미송").length,
     });
   }, [sheet, onDeskStats, defectExchangeRows, exchangeProcessRows]);
 
@@ -2675,6 +2739,18 @@ export default function OrderDeskWorkbench({
       {embedded ? (
         <div className="order-desk-embedded-meta">
           <strong>발주 작업대</strong>
+          {kpiFilter ? (
+            <span className="order-desk-kpi-chip">
+              필터: {DESK_KPI_FILTER_LABEL[kpiFilter]} ({filteredRows.length})
+              <button
+                type="button"
+                aria-label="KPI 필터 해제"
+                onClick={() => onKpiFilterClear?.()}
+              >
+                ✕
+              </button>
+            </span>
+          ) : null}
           <span>{orderFilename || sheet?.filename || orderId}</span>
           <span className={`order-desk-save is-${saveState}`}>
             {saveState === "saving"
@@ -2706,6 +2782,18 @@ export default function OrderDeskWorkbench({
         <header className="order-desk-toolbar is-compact">
           <div className="order-desk-title">
             <strong>발주 작업대</strong>
+            {kpiFilter ? (
+              <span className="order-desk-kpi-chip">
+                필터: {DESK_KPI_FILTER_LABEL[kpiFilter]} ({filteredRows.length})
+                <button
+                  type="button"
+                  aria-label="KPI 필터 해제"
+                  onClick={() => onKpiFilterClear?.()}
+                >
+                  ✕
+                </button>
+              </span>
+            ) : null}
             <span>{orderFilename || sheet?.filename || orderId}</span>
             <span className={`order-desk-save is-${saveState}`}>
               {saveState === "saving"
