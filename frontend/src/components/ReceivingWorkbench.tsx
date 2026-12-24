@@ -6,8 +6,11 @@ import { createPortal } from "react-dom";
 import { exportDateStamp, exportDownloadUrl, responseMessage, todayLabel } from "../lib/api";
 import { TOPBAR_SLOT_ID } from "./AppShell";
 import { CheckCircleIcon, CloudUploadIcon, DownloadIcon, FileIcon, FolderIcon } from "./Icons";
-import OrderDeskWorkbench from "./OrderDeskWorkbench";
-import type { DeskLiveStats } from "./OrderDeskWorkbench";
+import OrderDeskWorkbench, {
+  DESK_KPI_FILTER_LABEL,
+  type DeskKpiFilter,
+  type DeskLiveStats,
+} from "./OrderDeskWorkbench";
 
 type PdfDocument = {
   id: string;
@@ -216,6 +219,8 @@ export default function ReceivingWorkbench({
   const [today, setToday] = useState("");
   const [topbarSlot, setTopbarSlot] = useState<HTMLElement | null>(null);
   const [deskLive, setDeskLive] = useState<DeskLiveStats | null>(null);
+  const [kpiFilter, setKpiFilter] = useState<DeskKpiFilter | null>(null);
+  const [ocrDetailOpen, setOcrDetailOpen] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<{
     phase: "idle" | "upload" | "ocr" | "done";
     selected: number;
@@ -602,6 +607,8 @@ export default function ReceivingWorkbench({
       });
       setShowDownloads(false);
       setDeskReceivedTotal(null);
+      setKpiFilter(null);
+      setOcrDetailOpen(false);
       setNotice("초기화 완료");
     } catch (resetError) {
       setError(resetError instanceof Error ? resetError.message : "초기화 실패");
@@ -610,60 +617,62 @@ export default function ReceivingWorkbench({
     }
   }
 
-  const kpi = [
+  const ocrKpi = [
     {
       label: "OCR 박스",
       value: summary?.ocr_box_total ?? ocrBoxTotalFromStatus,
-      hint: "인식된 텍스트 박스",
-      tone: "gray",
     },
     {
       label: "상품 후보",
       value: summary ? candidateRows : undefined,
-      hint: "구조화 후보 ≠ 유효 행",
-      tone: "blue",
     },
     {
       label: "유효 상품 행",
       value: summary ? usableRows : undefined,
-      hint: "usable (자동 경로 진입)",
-      tone: "blue",
     },
+  ];
+
+  const kpi: Array<{
+    id: DeskKpiFilter;
+    label: string;
+    value: number | null | undefined;
+    tone: string;
+  }> = [
     {
-      label: "발주 옵션 연결",
+      id: "linked",
+      label: DESK_KPI_FILTER_LABEL.linked,
       value: linkedDisplay,
-      hint: "자동 매칭 완료",
       tone: "green",
     },
     {
-      label: "발주 옵션 미연결",
+      id: "unlinked",
+      label: DESK_KPI_FILTER_LABEL.unlinked,
       value: unlinkedRows,
-      hint: "usable 중 unmatched",
       tone: "amber",
     },
     {
-      label: "검수 필요",
+      id: "review",
+      label: DESK_KPI_FILTER_LABEL.review,
       value: reviewNeeded,
-      hint: "작업대 미완료 행",
       tone: "amber",
     },
     {
-      label: "입고 계산 완료",
-      value: summary?.receivable_lines,
-      hint: "CSV 반영 가능 ≠ 연결 수",
+      id: "received",
+      label: DESK_KPI_FILTER_LABEL.received,
+      value: deskLive?.receivedDone ?? summary?.receivable_lines,
       tone: "teal",
     },
     {
-      label: "미송 처리",
-      value: summary ? misongSkipped.length : undefined,
-      hint: "미송 표시 행",
+      id: "misong",
+      label: DESK_KPI_FILTER_LABEL.misong,
+      value: deskLive?.misongDone ?? (summary ? misongSkipped.length : undefined),
       tone: "gray",
     },
     {
-      label: "교환 처리",
+      id: "exchange",
+      label: DESK_KPI_FILTER_LABEL.exchange,
       // Same count as the orange 교환 처리 strip (desk_status === 교환).
       value: deskLive?.exchangeProcess ?? summary?.exchange_count,
-      hint: "장끼 음수·교환차감 행",
       tone: "red",
     },
   ];
@@ -847,14 +856,43 @@ export default function ReceivingWorkbench({
       ) : null}
       {notice && !uploading ? <p className="wb-alert is-info">{notice}</p> : null}
 
-      <div className="wb-kpi-grid" aria-label="장끼 중심 현황">
-        {kpi.map((item) => (
-          <article key={item.label} className={`wb-kpi tone-${item.tone}`}>
-            <small>{item.label}</small>
-            <strong>{item.value == null ? "—" : item.value}</strong>
-            <span>{item.hint}</span>
-          </article>
-        ))}
+      <div className="wb-kpi-bar">
+        <div className="wb-kpi-grid" aria-label="장끼 중심 현황">
+          {kpi.map((item) => {
+            const empty = item.value == null || item.value === 0;
+            const active = kpiFilter === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`wb-kpi tone-${item.tone}${active ? " is-active" : ""}${empty ? " is-empty" : ""}`}
+                aria-pressed={active}
+                disabled={empty}
+                onClick={() => setKpiFilter((current) => (current === item.id ? null : item.id))}
+              >
+                <small>{item.label}</small>
+                <strong>{item.value == null ? "—" : item.value}</strong>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={`wb-kpi-ocr-toggle${ocrDetailOpen ? " is-open" : ""}`}
+            aria-expanded={ocrDetailOpen}
+            onClick={() => setOcrDetailOpen((open) => !open)}
+          >
+            OCR 상세 보기 {ocrDetailOpen ? "▴" : "▾"}
+          </button>
+        </div>
+        {ocrDetailOpen ? (
+          <div className="wb-kpi-ocr-detail" aria-label="OCR 상세 지표">
+            {ocrKpi.map((item) => (
+              <span key={item.label}>
+                {item.label} <strong>{item.value == null ? "—" : item.value}</strong>
+              </span>
+            ))}
+          </div>
+        ) : null}
       </div>
 
       <section className="wb-desk-embed" aria-label="발주 작업대">
@@ -867,6 +905,8 @@ export default function ReceivingWorkbench({
           pipelineId={pipeline?.pipeline_id || null}
           exportId={exportId}
           embedded
+          kpiFilter={kpiFilter}
+          onKpiFilterClear={() => setKpiFilter(null)}
           onDeskStats={setDeskLive}
           onExportReady={(id) =>
             onPipelineChange(
