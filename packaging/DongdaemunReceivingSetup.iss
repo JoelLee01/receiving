@@ -5,7 +5,7 @@
 #define MyAppVersion "0.2.10"
 #define MyAppPublisher "Byelle"
 #define MyAppExeName "start-agent.bat"
-#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.11.zip"
+#define MyZipSource "..\dist\DongdaemunReceiving-offline-portable-win-x64-v0.2.12.zip"
 
 [Setup]
 AppId={{A7C3E9F1-4B2D-4E8A-9C11-0D5F2A6B8E01}}
