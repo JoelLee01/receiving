@@ -780,11 +780,24 @@ def _worksheet_enrichment() -> tuple[dict[str, Any] | None, dict[str, Any] | Non
     return match, receiving
 
 
-def _pdf_documents_for_worksheet() -> list[dict[str, Any]]:
-    return [
+def _pdf_documents_for_worksheet(order_id: str | None = None) -> list[dict[str, Any]]:
+    """작업대 장끼 목록은 현재 파이프라인에 묶인 PDF만. 이전 작업 파일이 남아 있어도 섞지 않는다."""
+    docs = [
         {"id": info.id, "filename": info.filename}
         for info in _list_readable_pdfs()
     ]
+    try:
+        latest = get_latest_pipeline()
+    except Exception:
+        return docs
+    if not latest:
+        return docs
+    if order_id and str(latest.get("order_id") or "") != str(order_id):
+        return docs
+    allowed = {str(doc_id) for doc_id in (latest.get("document_ids") or []) if doc_id}
+    if not allowed:
+        return docs
+    return [doc for doc in docs if str(doc.get("id")) in allowed]
 
 
 def _enriched_worksheet_view(order_id: str, *, enrich: bool = True) -> dict[str, Any]:
@@ -792,7 +805,7 @@ def _enriched_worksheet_view(order_id: str, *, enrich: bool = True) -> dict[str,
     # Fast cell-save path: skip PDF scan + match/receiving reload.
     pdf_documents: list[dict[str, Any]] = []
     if enrich:
-        pdf_documents = _pdf_documents_for_worksheet()
+        pdf_documents = _pdf_documents_for_worksheet(order_id)
         match, receiving = _worksheet_enrichment()
         if match and str(match.get("order_id") or "") != str(order_id):
             match = None
@@ -948,7 +961,11 @@ def remove_supplier_alias(entry_id: str) -> dict[str, Any]:
 def auto_run_receiving(request: AutoPipelineRequest) -> dict[str, Any]:
     """Upload-order follow-up: match + 미송/교환 without per-row confirmations."""
     filename_by_id = {info.id: info.filename for info in _list_readable_pdfs()}
-    document_ids = request.document_ids or list(filename_by_id.keys())
+    # 빈 목록은 '이번 작업 장끼 없음'. None만 디스크의 전체 PDF로 본다.
+    if request.document_ids is None:
+        document_ids = list(filename_by_id.keys())
+    else:
+        document_ids = list(request.document_ids)
     document_ids = [doc_id for doc_id in document_ids if not str(filename_by_id.get(doc_id, "")).startswith("공급")]
     for document_id in document_ids:
         if document_id not in filename_by_id:
@@ -969,7 +986,10 @@ def auto_run_receiving(request: AutoPipelineRequest) -> dict[str, Any]:
 @app.post("/api/orders/match")
 def create_order_match(request: OrderMatchRequest) -> dict[str, Any]:
     filename_by_id = {info.id: info.filename for info in _list_readable_pdfs()}
-    document_ids = request.document_ids or list(filename_by_id.keys())
+    if request.document_ids is None:
+        document_ids = list(filename_by_id.keys())
+    else:
+        document_ids = list(request.document_ids)
     for document_id in document_ids:
         if document_id not in filename_by_id:
             raise HTTPException(status_code=404, detail=f"PDF를 찾을 수 없습니다: {document_id}")

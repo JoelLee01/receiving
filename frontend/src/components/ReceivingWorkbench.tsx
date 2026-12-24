@@ -104,6 +104,7 @@ type PipelineResult = {
   pipeline_id: string;
   match_run_id: string;
   receiving_run_id: string;
+  document_ids?: string[];
   export_id?: string | null;
   summary: PipelineSummary;
   export?: { export_id: string } | null;
@@ -126,7 +127,7 @@ type PipelineResult = {
 type UploadResult = {
   files: PdfDocument[];
   errors: { filename: string; message: string }[];
-  duplicates?: { filename: string; message: string }[];
+  duplicates?: { filename: string; message: string; existing_id?: string }[];
 };
 
 type OcrBatchResult = {
@@ -208,6 +209,7 @@ export default function ReceivingWorkbench({
   const [notice, setNotice] = useState("");
   const [dragOver, setDragOver] = useState<DropKind | null>(null);
   const [showDownloads, setShowDownloads] = useState(false);
+  const [deskReceivedTotal, setDeskReceivedTotal] = useState<number | null>(null);
   const [today, setToday] = useState("");
   const [deskLive, setDeskLive] = useState<DeskLiveStats | null>(null);
   const [pdfProgress, setPdfProgress] = useState<{
@@ -313,6 +315,10 @@ export default function ReceivingWorkbench({
       const result = (await onUploadPdfs(candidates)) || { files: [], errors: [], duplicates: [] };
       const skippedDuplicate = result.duplicates?.length || 0;
       const newIds = result.files.map((doc) => doc.id);
+      const duplicateIds = (result.duplicates || [])
+        .map((item) => String(item.existing_id || "").trim())
+        .filter(Boolean);
+      const sessionIds = [...new Set([...newIds, ...duplicateIds])];
       setPdfProgress((current) => ({
         ...current,
         phase: result.files.length ? "ocr" : "done",
@@ -323,12 +329,12 @@ export default function ReceivingWorkbench({
       if (!result.files.length) {
         setNotice(
           skippedDuplicate
-            ? `중복 ${skippedDuplicate}건 건너뜀 (동일 내용 · 기존 파일 없음)`
+            ? `중복 ${skippedDuplicate}건은 기존 장끼로 이어서 사용합니다.`
             : result.errors.length
               ? `업로드 실패 ${result.errors.length}건`
               : "업로드할 새 파일이 없습니다.",
         );
-        return newIds;
+        return sessionIds;
       }
       setBusy("pdf-ocr");
       const ocr = await onRunOcr(newIds);
@@ -342,7 +348,7 @@ export default function ReceivingWorkbench({
       setNotice(
         `새 작업 · 장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
       );
-      return newIds;
+      return sessionIds;
     } catch (processError) {
       setError(processError instanceof Error ? processError.message : "장끼 처리 실패");
       setPdfProgress((current) => ({ ...current, phase: "done" }));
@@ -364,9 +370,13 @@ export default function ReceivingWorkbench({
     setError("");
     setNotice(`발주 '${order.filename}' · 장끼 연결·입고 계산 중…`);
     try {
-      // Explicit list from a fresh upload; otherwise current workbench documents (re-run).
+      // Explicit list from a fresh upload. Re-run stays on this pipeline's 장끼.
       const ids =
-        documentIds !== undefined ? documentIds : documents.map((doc) => doc.id);
+        documentIds !== undefined
+          ? documentIds
+          : pipeline?.document_ids?.length
+            ? pipeline.document_ids
+            : documents.map((doc) => doc.id);
       const response = await fetch(`${apiBase}/api/receiving/auto-run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -412,7 +422,17 @@ export default function ReceivingWorkbench({
       if (!upload.ok) throw new Error(await responseMessage(upload));
       const order = (await upload.json()) as { order_id: string; filename: string; row_count: number };
       onActiveOrderChange(order);
-      await runPipelineForOrder(order, documentIds ?? []);
+      if (documentIds !== undefined) {
+        await runPipelineForOrder(order, documentIds);
+      } else {
+        const listed = await fetch(`${apiBase}/api/pdfs`);
+        if (!listed.ok) throw new Error(await responseMessage(listed));
+        const currentDocs = (await listed.json()) as PdfDocument[];
+        await runPipelineForOrder(
+          order,
+          currentDocs.map((doc) => doc.id),
+        );
+      }
     } catch (pipelineError) {
       setError(pipelineError instanceof Error ? pipelineError.message : "자동 입고 처리 실패");
       setBusy(null);
@@ -500,8 +520,15 @@ export default function ReceivingWorkbench({
         body: JSON.stringify({ receiving_run_id: receivingRunId }),
       });
       if (!response.ok) throw new Error(await responseMessage(response));
-      const data = (await response.json()) as { export_id?: string; export?: { export_id?: string } };
+      const data = (await response.json()) as {
+        export_id?: string;
+        export?: { export_id?: string };
+        summary?: { desk_received_qty_total?: number };
+        complete_workbook?: { received_qty_total?: number };
+      };
       const id = String(data.export_id || data.export?.export_id || "");
+      const total = data.summary?.desk_received_qty_total ?? data.complete_workbook?.received_qty_total;
+      setDeskReceivedTotal(typeof total === "number" ? total : null);
       onPipelineChange({
         ...nextPipe,
         export_id: id || nextPipe.export_id,
@@ -787,6 +814,9 @@ export default function ReceivingWorkbench({
               >
                 {`완료엑셀${exportDateStamp()}.xlsx`}
               </button>
+              {deskReceivedTotal != null ? (
+                <span>{`[총 입고수량 : ${deskReceivedTotal}개]`}</span>
+              ) : null}
             </li>
           </ul>
         ) : null}

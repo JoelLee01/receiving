@@ -311,6 +311,27 @@ class OrderWorksheetTests(unittest.TestCase):
         self.assertEqual(again["received_qty"], 2)
         self.assertIn(again["desk_status"], {"검수 완료", "정상 입고"})
 
+    def test_defect_exchange_lists_received_over_order_plus_missing(self) -> None:
+        view = build_worksheet_view(self.order_id)
+        row = next(r for r in view["rows"] if r.get("excel_row") == 2)
+        patch_cells(
+            self.order_id,
+            patches=[{"row_id": str(row["row_id"]), "field": "received_qty", "value": 7}],
+        )
+        enriched = build_worksheet_view(self.order_id)
+        defect = next(
+            item for item in enriched["defect_exchange_rows"] if item.get("excel_row") == 2
+        )
+        self.assertEqual(defect["received_qty"], 7)
+        self.assertEqual(defect["defect_qty"], 4)
+        same = next(r for r in enriched["rows"] if r.get("excel_row") == 3)
+        patch_cells(
+            self.order_id,
+            patches=[{"row_id": str(same["row_id"]), "field": "received_qty", "value": 2}],
+        )
+        again = build_worksheet_view(self.order_id)
+        self.assertFalse(any(item.get("excel_row") == 3 for item in again["defect_exchange_rows"]))
+
     def test_order_zero_misong_only_not_sidebar_review(self) -> None:
         """발주0·미송≥1 행만 있어도 검수필요로 보지 않음. 발주≥1 빈입고는 검수."""
         from app.order_worksheet import row_needs_desk_review

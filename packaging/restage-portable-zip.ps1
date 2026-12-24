@@ -40,6 +40,22 @@ Write-Host "[INFO] Reset staged storage skeleton (no customer data; fix empty-di
 . (Join-Path $PackagingDir "storage-skeleton.ps1")
 Reset-StagedStorageSkeleton -StageBackend (Join-Path $Stage "backend")
 
+Write-Host "[INFO] Refresh frontend standalone from the latest Next build"
+$FrontendRoot = Join-Path $Root "frontend"
+$StandaloneSrc = Join-Path $FrontendRoot ".next\standalone"
+$StandaloneMarker = Join-Path $StandaloneSrc "server.js"
+if (-not (Test-Path -LiteralPath $StandaloneMarker)) {
+  throw "Frontend standalone missing: $StandaloneMarker. Run npm run build in frontend first."
+}
+$StageFrontend = Join-Path $Stage "frontend"
+$StageStandalone = Join-Path $StageFrontend ".next\standalone"
+if (Test-Path -LiteralPath $StageStandalone) { Remove-Item -LiteralPath $StageStandalone -Recurse -Force }
+New-Item -ItemType Directory -Force -Path (Join-Path $StageFrontend ".next") | Out-Null
+Copy-Item -LiteralPath $StandaloneSrc -Destination $StageStandalone -Recurse -Force
+if (Test-Path -LiteralPath (Join-Path $FrontendRoot "package.json")) {
+  Copy-Item -LiteralPath (Join-Path $FrontendRoot "package.json") -Destination (Join-Path $StageFrontend "package.json") -Force
+}
+
 Write-Host "[INFO] Refresh packaging scripts"
 $StagePack = Join-Path $Stage "packaging"
 @(
