@@ -11,7 +11,7 @@ const notoSansKr = Noto_Sans_KR({
 });
 
 export const metadata: Metadata = {
-  title: "사입 입고",
+  title: "OCR 입고",
   description: "장끼 중심 로컬 사입 입고 작업대",
   icons: {
     icon: [{ url: "/favicon.ico", sizes: "any" }],
