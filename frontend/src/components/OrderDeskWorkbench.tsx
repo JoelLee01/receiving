@@ -114,6 +114,7 @@ type DefectExchangeRow = {
   product_name?: string;
   option?: string;
   received_qty?: number;
+  defect_qty?: number;
   exchange_qty?: number;
   label?: string;
 };
@@ -166,7 +167,7 @@ export type DeskLiveStats = {
   reviewNeeded: number;
   unlinked: number;
   linked: number;
-  /** 불량교환 strip (발주0·미송0·입고≥1). */
+  /** 불량교환 strip (입고 > 발주+미송). */
   defectExchange: number;
   /** 교환 처리 strip / KPI (desk_status === 교환). */
   exchangeProcess: number;
@@ -179,6 +180,7 @@ type Props = {
   documents: PdfDoc[];
   matchRunId?: string | null;
   pipelineId?: string | null;
+  pipelineDocumentIds?: string[] | null;
   exportId?: string | null;
   onExportReady?: (exportId: string) => void;
   /** Live 검수/미연결 counts for main KPI (decreases as desk marks 검수완료). */
@@ -435,14 +437,21 @@ export default function OrderDeskWorkbench({
   apiBase = API_BASE,
   orderId,
   orderFilename,
-  documents,
+  documents: allDocuments,
   matchRunId,
   pipelineId,
+  pipelineDocumentIds,
   exportId,
   onExportReady,
   onDeskStats,
   embedded = false,
 }: Props) {
+  const documents = useMemo(() => {
+    if (!pipelineDocumentIds?.length) return allDocuments;
+    const allowed = new Set(pipelineDocumentIds);
+    const filtered = allDocuments.filter((doc) => allowed.has(doc.id));
+    return filtered.length ? filtered : allDocuments;
+  }, [allDocuments, pipelineDocumentIds]);
   const [sheet, setSheet] = useState<Worksheet | null>(null);
   const [error, setError] = useState("");
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -505,6 +514,7 @@ export default function OrderDeskWorkbench({
   );
   const [activeCell, setActiveCell] = useState<{ row: number; col: number } | null>(null);
   const [localExportId, setLocalExportId] = useState<string | null>(exportId ?? null);
+  const [deskReceivedTotal, setDeskReceivedTotal] = useState<number | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 아직 서버로 보내지 않은 입력. 저장이 확인될 때까지 버리지 않는다. */
   const pendingPatchesRef = useRef<Map<string, CellPatch>>(new Map());
@@ -513,8 +523,9 @@ export default function OrderDeskWorkbench({
   const savingRef = useRef<Promise<boolean> | null>(null);
   const revisionRef = useRef(0);
   const orderIdRef = useRef(orderId);
-  /** Manual PDF dropdown only — row/filter sync always overrides. */
+  /** Manual PDF dropdown — keep while the selected row stays on the same supplier. */
   const supplierPdfLock = useRef(false);
+  const supplierPdfLockName = useRef("");
   const filteredRowsRef = useRef<DeskRow[]>([]);
   const deskRootRef = useRef<HTMLDivElement | null>(null);
   const filterPanelRef = useRef<HTMLDivElement | null>(null);
@@ -580,6 +591,7 @@ export default function OrderDeskWorkbench({
 
   useEffect(() => {
     setLocalExportId(exportId ?? null);
+    if (!exportId) setDeskReceivedTotal(null);
   }, [exportId]);
 
   useEffect(() => {
@@ -840,6 +852,7 @@ export default function OrderDeskWorkbench({
   const syncPdfForSuppliers = useCallback(
     (suppliers: string[]) => {
       supplierPdfLock.current = false;
+      supplierPdfLockName.current = "";
       if (suppliers.length === 1) {
         syncPdfToSupplier(suppliers[0]);
         return;
@@ -906,14 +919,22 @@ export default function OrderDeskWorkbench({
   const focusDeskRow = useCallback(
     (row: DeskRow | null | undefined) => {
       if (!row?.row_id) return;
-      supplierPdfLock.current = false;
       const rowId = String(row.row_id);
       const supplier = String(row.supplier || "").trim();
       const links = row.ocr_links || [];
+      const keepPdf =
+        supplierPdfLock.current &&
+        suppliersMatchLabel(supplierPdfLockName.current, supplier);
+      if (!keepPdf) {
+        supplierPdfLock.current = false;
+        supplierPdfLockName.current = "";
+      }
       setSelectedRowId(rowId);
       setUnregSelectedKey(null);
       setOcrDetail(links[0] || null);
-      syncPdfToSupplier(supplier, links[0]?.document_id);
+      if (!keepPdf) {
+        syncPdfToSupplier(supplier, links[0]?.document_id);
+      }
     },
     [syncPdfToSupplier],
   );
@@ -1176,8 +1197,6 @@ export default function OrderDeskWorkbench({
 
   // Always show full 교환/불량교환 list — not scoped by supplier filter.
   const defectExchangeRows = useMemo(() => {
-    const fromApi = sheet?.defect_exchange_rows || [];
-    if (fromApi.length) return fromApi;
     if (!sheet) return [];
     return sheet.rows
       .filter((row) => {
@@ -1185,17 +1204,24 @@ export default function OrderDeskWorkbench({
         const orderQty = Number(row.order_qty || 0);
         const missingQty = Number(row.missing_qty || 0);
         const receivedQty = Number(row.received_qty || 0);
-        return orderQty === 0 && missingQty === 0 && receivedQty >= 1;
+        const excess = receivedQty - (orderQty + missingQty);
+        return receivedQty >= 1 && excess > 0;
       })
-      .map((row) => ({
-        row_id: String(row.row_id),
-        excel_row: row.excel_row as number | undefined,
-        supplier: String(row.supplier || ""),
-        product_name: String(row.product_name || ""),
-        option: String(row.option || ""),
-        received_qty: Number(row.received_qty || 0),
-        label: "불량교환",
-      }));
+      .map((row) => {
+        const orderQty = Number(row.order_qty || 0);
+        const missingQty = Number(row.missing_qty || 0);
+        const receivedQty = Number(row.received_qty || 0);
+        return {
+          row_id: String(row.row_id),
+          excel_row: row.excel_row as number | undefined,
+          supplier: String(row.supplier || ""),
+          product_name: String(row.product_name || ""),
+          option: String(row.option || ""),
+          received_qty: receivedQty,
+          defect_qty: receivedQty - (orderQty + missingQty),
+          label: "불량교환",
+        };
+      });
   }, [sheet]);
 
   // OCR 음수/교환차감으로 desk_status가 교환인 행 — 불량교환과 같은 스트립 UI.
@@ -2455,6 +2481,17 @@ export default function OrderDeskWorkbench({
       if (!response.ok) throw new Error(await responseMessage(response));
       const data = await response.json();
       const id = String(data.export_id || data.export?.export_id || pipe.export_id || "");
+      const total = data.summary?.desk_received_qty_total ?? data.complete_workbook?.received_qty_total;
+      if (typeof total === "number") {
+        setDeskReceivedTotal(total);
+      } else {
+        const fallback = (sheet?.rows || []).reduce((sum, row) => {
+          if (row.row_status && row.row_status !== "active") return sum;
+          const qty = Number(row.received_qty);
+          return sum + (Number.isFinite(qty) ? qty : 0);
+        }, 0);
+        setDeskReceivedTotal(fallback);
+      }
       setLocalExportId(id);
       onExportReady?.(id);
       await loadSheet();
@@ -2680,6 +2717,9 @@ export default function OrderDeskWorkbench({
                 <a href={exportDownloadUrl(apiBase, localExportId, "complete_xlsx")}>
                   {`완료엑셀${exportDateStamp()}`}
                 </a>
+                {deskReceivedTotal != null ? (
+                  <span>{`[총 입고수량 : ${deskReceivedTotal}개]`}</span>
+                ) : null}
               </span>
             ) : null}
           </div>
@@ -2701,6 +2741,7 @@ export default function OrderDeskWorkbench({
                   value={pdfDocId}
                   onChange={(e) => {
                     supplierPdfLock.current = true;
+                    supplierPdfLockName.current = String(selectedRow?.supplier || selectedSuppliers[0] || "");
                     setPdfDocId(e.target.value);
                     setPageNumber(1);
                     if (e.target.value) {
@@ -2874,7 +2915,7 @@ export default function OrderDeskWorkbench({
               <section className="order-desk-defect" aria-label="불량교환 목록">
                 <header>
                   <strong>불량교환</strong>
-                  <span>발주0·미송0 + 입고≥1 · 셀메이트 교환탭에서 처리</span>
+                  <span>입고가 발주+미송보다 많음 · 셀메이트 교환탭에서 처리</span>
                   <em>{defectExchangeRows.length}</em>
                 </header>
                 <ul>
@@ -2891,7 +2932,7 @@ export default function OrderDeskWorkbench({
                         <strong>{item.supplier || "-"}</strong>
                         <span>{item.product_name || "-"}</span>
                         <span>{item.option || "-"}</span>
-                        <em>입고 {item.received_qty ?? 0}</em>
+                        <em>불량 {item.defect_qty ?? item.received_qty ?? 0}</em>
                       </button>
                     </li>
                   ))}

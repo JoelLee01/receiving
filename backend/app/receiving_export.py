@@ -384,6 +384,7 @@ def build_export_bundle(
                 order_id=str(order_id),
                 destination=complete_xlsx,
                 receiving_lines=list(receiving.get("lines") or []),
+                match=match_data,
             )
             complete_meta["mode"] = "order_copy"
         else:
@@ -503,6 +504,8 @@ def build_export_bundle(
             for row in (receiving.get("misong_review_suppliers") or [])
             if str(row.get("supplier") or "").strip()
         ],
+        # 완료엑셀 입고수량 열의 합 (작업대 표시값 기준).
+        "desk_received_qty_total": complete_meta.get("received_qty_total"),
     }
     summary_json.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -12,7 +12,7 @@ $OutRoot = Join-Path $Root "dist"
 $Cache = Join-Path $OutRoot "cache"
 $StageName = "DongdaemunReceiving"
 $Stage = Join-Path $OutRoot $StageName
-$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.9" }
+$Version = if ($env:PACKAGE_VERSION) { $env:PACKAGE_VERSION } else { "0.2.10" }
 $ZipPath = Join-Path $OutRoot ("DongdaemunReceiving-offline-portable-win-x64-v{0}.zip" -f $Version)
 $SkipFrontendBuild = ($env:SKIP_FRONTEND_BUILD -eq "1")
 

@@ -31,7 +31,7 @@ const RAW_API_BASE = (
 /** Build-time / SSR default. Prefer `getApiBase()` / `resolveApiBase()` in browser code. */
 export const API_BASE = RAW_API_BASE;
 
-export const APP_VERSION = "0.2.9";
+export const APP_VERSION = "0.2.10";
 export const OPERATIONS_HOST = "ocr-receiving.vercel.app";
 export const OPERATIONS_ORIGIN = `https://${OPERATIONS_HOST}`;
 export const AGENT_TOKEN_KEY = "saip.agentToken";

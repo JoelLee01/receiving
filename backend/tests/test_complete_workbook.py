@@ -115,6 +115,9 @@ class CompleteWorkbookTests(unittest.TestCase):
         self.assertEqual(o_sheet["C2"].value, c_sheet["C2"].value)
         # received qty filled on first data row (column H = 8)
         self.assertEqual(c_sheet.cell(row=excel_row, column=8).value, 2)
+        # 미송은 작업대 기존값. 파이프라인 최종미송 1로 덮지 않는다.
+        self.assertIsNone(c_sheet.cell(row=excel_row, column=6).value)
+        self.assertEqual(meta["received_qty_total"], 2)
         original.close()
         complete.close()
 
@@ -192,6 +195,50 @@ class CompleteWorkbookTests(unittest.TestCase):
         self.assertEqual(sheet.cell(row=excel_row, column=3).value, "오버레이상품")
         self.assertEqual(sheet.cell(row=sheet.max_row, column=1).value, "999")
         self.assertEqual(sheet.cell(row=sheet.max_row, column=3).value, "추가행")
+        complete.close()
+
+    def test_desk_qty_and_blank_received_survive_export(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["바코드번호", "공급처명", "사입상품명", "옵션내용", "발주수량", "미송", "교환", "입고수량"])
+        sheet.append(["100", "테스트", "상품A", "블랙/M", 3, 0, 0, None])
+        sheet.append(["101", "테스트", "상품B", "화이트/L", 2, 1, 0, None])
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        order = save_order_workbook("desk-qty.xlsx", buffer.getvalue())
+        detail = order_module.get_order_workbook(order["order_id"])
+        excel_row = detail["rows"][0]["excel_row"]
+        patch_cells(
+            order["order_id"],
+            patches=[
+                {"row_id": f"excel:{excel_row}", "field": "missing_qty", "value": 4},
+                {"row_id": f"excel:{excel_row}", "field": "exchange_qty", "value": 2},
+                {"row_id": f"excel:{excel_row}", "field": "received_qty", "value": 7},
+            ],
+        )
+        destination = Path(self._tmpdir.name) / "완료엑셀-desk.xlsx"
+        meta = write_complete_workbook_from_order(
+            order_id=order["order_id"],
+            destination=destination,
+            receiving_lines=[
+                {
+                    "excel_row": excel_row,
+                    "received_qty": 1,
+                    "missing_qty": 0,
+                    "exchange_qty": -1,
+                }
+            ],
+        )
+        complete = load_workbook(destination)
+        sheet = complete.active
+        self.assertEqual(sheet.cell(row=excel_row, column=6).value, 4)
+        self.assertEqual(sheet.cell(row=excel_row, column=7).value, 2)
+        self.assertEqual(sheet.cell(row=excel_row, column=8).value, 7)
+        # 두 번째 행은 작업대 입고가 비어 있으므로 완료엑셀도 빈칸. 미송은 기존 1.
+        second = detail["rows"][1]["excel_row"]
+        self.assertIsNone(sheet.cell(row=second, column=8).value)
+        self.assertEqual(sheet.cell(row=second, column=6).value, 1)
+        self.assertEqual(meta["received_qty_total"], 7)
         complete.close()
 
 

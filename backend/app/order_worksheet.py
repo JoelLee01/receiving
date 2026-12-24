@@ -671,7 +671,7 @@ def build_worksheet_view(
             unregistered=unregistered,
         )
 
-    # 발주0/미송0 + 입고≥1 → 셀메이트 교환탭에서 처리할 불량교환 후보.
+    # 입고 > 발주+미송 이면 초과분을 불량교환으로 본다. 발주0·미송0 + 입고≥1 도 같은 식.
     defect_exchange_rows: list[dict[str, Any]] = []
     for row in rows:
         if row.get("row_status") != "active":
@@ -682,7 +682,8 @@ def build_worksheet_view(
             received_qty = int(row.get("received_qty") or 0)
         except (TypeError, ValueError):
             continue
-        if order_qty == 0 and missing_qty == 0 and received_qty >= 1:
+        excess = received_qty - (order_qty + missing_qty)
+        if received_qty >= 1 and excess > 0:
             defect_exchange_rows.append(
                 {
                     "row_id": row.get("row_id"),
@@ -691,6 +692,7 @@ def build_worksheet_view(
                     "product_name": row.get("product_name"),
                     "option": row.get("option"),
                     "received_qty": received_qty,
+                    "defect_qty": excess,
                     "exchange_qty": row.get("exchange_qty") or 0,
                     "label": "불량교환",
                 }

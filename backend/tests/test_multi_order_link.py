@@ -174,7 +174,7 @@ class MultiOrderLinkTests(unittest.TestCase):
                 # aggregation should leave coherent missing on contributions
                 self.assertEqual(_final_missing_qty(3, 0, total_recv), 0)
 
-            # Complete-workbook merge path (sum received, recompute missing).
+            # Complete-workbook keeps desk missing; received comes from the desk view.
             dest = root / "complete.xlsx"
             with (
                 patch("app.complete_workbook.get_order_workbook", return_value=order_payload),

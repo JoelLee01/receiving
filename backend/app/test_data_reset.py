@@ -24,7 +24,7 @@ StoragePath = BackendPath / "storage"
 PRESERVE_NOTES = SESSION_PRESERVE_NOTES
 
 EXTRA_DELETE_NOTES = [
-    "발주 엑셀 업로드본 (storage/orders)",
+    "발주 엑셀 업로드본·작업대 수정 (storage/orders)",
     "auto-pipelines 세션 처리 이력",
     "exports 임시 결과 파일",
     "order-matches / receiving 계산 결과",
@@ -110,6 +110,7 @@ def reset_test_data(
     wipe_targets: list[tuple[str, Path]] = [
         ("orders_originals", StoragePath / "orders" / "originals"),
         ("orders_index", StoragePath / "orders" / "index"),
+        ("orders_worksheets", StoragePath / "orders" / "worksheets"),
         ("auto_pipelines", results / "auto-pipelines"),
         ("exports", results / "exports"),
         ("order_matches", results / "order-matches"),
@@ -158,6 +159,7 @@ def reset_test_data(
         StoragePath / "uploads" / "zips",
         StoragePath / "orders" / "originals",
         StoragePath / "orders" / "index",
+        StoragePath / "orders" / "worksheets",
         StoragePath / "temporary" / "rendered",
         results / "preprocessed",
         results / "ocr",

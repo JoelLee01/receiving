@@ -64,6 +64,7 @@ type PipelineResult = {
   receiving_run_id: string;
   order_id?: string;
   order_filename?: string | null;
+  document_ids?: string[];
   export_id?: string | null;
   summary: Record<string, unknown>;
   export?: { export_id: string } | null;
@@ -437,7 +438,7 @@ export default function HomePage() {
       files?: PdfDocument[];
       uploaded?: PdfDocument[];
       errors?: { filename: string; message: string }[];
-      duplicates?: { filename: string; message: string }[];
+      duplicates?: { filename: string; message: string; existing_id?: string }[];
     };
     await refreshDocuments();
     return {
@@ -640,6 +641,7 @@ export default function HomePage() {
         documents={documents}
         matchRunId={pipeline?.match_run_id || null}
         pipelineId={pipeline?.pipeline_id || null}
+        pipelineDocumentIds={pipeline?.document_ids || null}
         exportId={pipeline?.export_id || null}
         onExportReady={(id) =>
           setPipeline((prev) => (prev ? { ...prev, export_id: id } : prev))

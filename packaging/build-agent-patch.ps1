@@ -4,7 +4,7 @@
   installed Setup. Full ~700MB Setup is still required for first install.
 #>
 param(
-  [string]$Version = "0.2.9"
+  [string]$Version = "0.2.10"
 )
 $ErrorActionPreference = "Stop"
 $PackagingDir = $PSScriptRoot
