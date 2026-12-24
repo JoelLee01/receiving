@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -318,6 +319,27 @@ function selectedIncludesSupplier(selected: string[], supplier: string): boolean
   return selected.some((name) => suppliersMatchLabel(name, supplier));
 }
 
+const SUPPLIER_TONE_RANK = { review: 0, ok: 1, missing: 2 } as const;
+
+function supplierToneForSort(
+  item: SupplierStat,
+  hold: Record<string, SupplierStat["tone"]> | null,
+): SupplierStat["tone"] {
+  return hold?.[item.name] ?? item.tone;
+}
+
+function sortSupplierStats(
+  items: SupplierStat[],
+  hold: Record<string, SupplierStat["tone"]> | null,
+): SupplierStat[] {
+  return [...items].sort((a, b) => {
+    const ra = SUPPLIER_TONE_RANK[supplierToneForSort(a, hold)] ?? 9;
+    const rb = SUPPLIER_TONE_RANK[supplierToneForSort(b, hold)] ?? 9;
+    if (ra !== rb) return ra - rb;
+    return a.name.localeCompare(b.name, "ko");
+  });
+}
+
 function findPdfForSupplier(docs: PdfDoc[], supplier: string): PdfDoc | undefined {
   return docs.find((d) => pdfMatchesSupplier(d, supplier));
 }
@@ -468,6 +490,12 @@ export default function OrderDeskWorkbench({
   const [supplierStatusQuick, setSupplierStatusQuick] = useState<
     "" | "ok" | "review" | "missing_pdf"
   >("");
+  /** 검수 완료 직후에는 자리를 유지하고, 다른 거래처를 고를 때 정상등록 순서로 옮긴다. */
+  const [supplierSortHold, setSupplierSortHold] = useState<Record<
+    string,
+    SupplierStat["tone"]
+  > | null>(null);
+  const supplierToneSeenRef = useRef<Map<string, SupplierStat["tone"]>>(new Map());
   const [unregSelectedKey, setUnregSelectedKey] = useState<string | null>(null);
   const [unregSearch, setUnregSearch] = useState("");
   const [unregScope, setUnregScope] = useState<"current" | "all" | "other">("current");
@@ -575,8 +603,12 @@ export default function OrderDeskWorkbench({
     revisionRef.current = 0;
     if (!orderId) {
       setSheet(null);
+      setSupplierSortHold(null);
+      supplierToneSeenRef.current = new Map();
       return;
     }
+    setSupplierSortHold(null);
+    supplierToneSeenRef.current = new Map();
     void loadSheet().catch((err: unknown) =>
       setError(err instanceof Error ? err.message : "워크시트를 불러오지 못했습니다."),
     );
@@ -669,6 +701,40 @@ export default function OrderDeskWorkbench({
       };
     });
   }, [sheet, documents]);
+
+  useLayoutEffect(() => {
+    const seen = supplierToneSeenRef.current;
+    const working = new Set(selectedSuppliers);
+    const rowSupplier = String(selectedRow?.supplier || "").trim();
+    if (!working.size && rowSupplier) working.add(rowSupplier);
+
+    let completedWorkingSupplier = false;
+    if (seen.size > 0) {
+      for (const item of supplierStats) {
+        const wasWorking =
+          working.has(item.name) ||
+          [...working].some((name) => suppliersMatchLabel(name, item.name));
+        if (seen.get(item.name) === "review" && item.tone === "ok" && wasWorking) {
+          completedWorkingSupplier = true;
+          break;
+        }
+      }
+    }
+
+    if (completedWorkingSupplier && supplierSortHold == null) {
+      const snapshot: Record<string, SupplierStat["tone"]> = {};
+      for (const item of supplierStats) {
+        snapshot[item.name] = seen.get(item.name) ?? item.tone;
+      }
+      setSupplierSortHold(snapshot);
+      // 자리 고정이 반영되기 전에는 이전 상태를 유지한다. 개발 모드의 이펙트 재실행에서도 완료를 놓치지 않는다.
+      return;
+    }
+
+    const nextSeen = new Map<string, SupplierStat["tone"]>();
+    for (const item of supplierStats) nextSeen.set(item.name, item.tone);
+    supplierToneSeenRef.current = nextSeen;
+  }, [supplierStats, selectedSuppliers, selectedRow, supplierSortHold]);
 
   const visibleUnregistered = useMemo(() => {
     const all = sheet?.unregistered_ocr_products || [];
@@ -880,6 +946,10 @@ export default function OrderDeskWorkbench({
     (next: string[]) => {
       // 거래처 전환 전에 입고수량 등 pending 저장을 즉시 flush (디바운스 유실 방지).
       void flushPendingNowRef.current();
+      const selectionChanged =
+        next.length !== selectedSuppliers.length ||
+        next.some((name) => !selectedSuppliers.includes(name));
+      if (selectionChanged) setSupplierSortHold(null);
       setSelectedSuppliers(next);
       setActiveCell(null);
       setUnregSelectedKey(null);
@@ -913,7 +983,7 @@ export default function OrderDeskWorkbench({
       }
 
     },
-    [sheet, selectedRowId, syncPdfForSuppliers, syncPdfToSupplier],
+    [sheet, selectedRowId, selectedSuppliers, syncPdfForSuppliers, syncPdfToSupplier],
   );
 
   const focusDeskRow = useCallback(
@@ -1056,21 +1126,17 @@ export default function OrderDeskWorkbench({
   const supplierFilterOptions = useMemo(() => {
     const q = supplierSearch.trim().toLowerCase();
     const filtered = supplierStats.filter((s) => {
-      if (supplierStatusQuick === "ok" && s.tone !== "ok") return false;
-      if (supplierStatusQuick === "review" && s.tone !== "review") return false;
-      if (supplierStatusQuick === "missing_pdf" && s.tone !== "missing") return false;
+      const tone = supplierToneForSort(s, supplierSortHold);
+      if (supplierStatusQuick === "ok" && tone !== "ok") return false;
+      if (supplierStatusQuick === "review" && tone !== "review") return false;
+      if (supplierStatusQuick === "missing_pdf" && tone !== "missing") return false;
       if (q && !s.name.toLowerCase().includes(q)) return false;
       return true;
     });
     // 장끼없음은 항상 하단 (검수필요 → 정상등록 → 장끼없음).
-    const rank = { review: 0, ok: 1, missing: 2 } as const;
-    return [...filtered].sort((a, b) => {
-      const ra = rank[a.tone] ?? 9;
-      const rb = rank[b.tone] ?? 9;
-      if (ra !== rb) return ra - rb;
-      return a.name.localeCompare(b.name, "ko");
-    });
-  }, [supplierStats, supplierSearch, supplierStatusQuick]);
+    // 방금 검수를 마친 거래처는 다른 거래처를 고를 때까지 이전 자리에 둔다.
+    return sortSupplierStats(filtered, supplierSortHold);
+  }, [supplierStats, supplierSearch, supplierStatusQuick, supplierSortHold]);
 
   const misongConfirmSuppliers = useMemo(() => {
     const forceZero = (name: string) => {
