@@ -1,10 +1,10 @@
 {
     "installer":  {
-                      "publishedAt":  "2026-12-24T00:35:30.6538527Z",
-                      "sizeBytes":  680735130,
+                      "publishedAt":  "2026-12-24T01:14:29.1736148Z",
+                      "sizeBytes":  684331675,
                       "url":  "https://github.com/JoelLee01/receiving/releases/download/v0.2.10-agent/DongdaemunReceivingSetup.exe",
                       "fileName":  "DongdaemunReceivingSetup.exe",
-                      "sha256":  "82f2367552f2dbbfc56ea1db50d6959c33267fb6b7693cd6caa608382f528990"
+                      "sha256":  "2ddf3d856913afee0cb6db3ad858999c19298cee3aa63d71dd10fa9cca72f35c"
                   },
     "troubleshooting":  [
                             "연결 대기 중이면 Windows 로그인 후 Agent 자동 기동을 잠시 기다리세요.",
