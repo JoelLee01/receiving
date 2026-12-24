@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { createPortal } from "react-dom";
 import { exportDateStamp, exportDownloadUrl, responseMessage, todayLabel } from "../lib/api";
+import { TOPBAR_SLOT_ID } from "./AppShell";
+import { CheckCircleIcon, CloudUploadIcon, DownloadIcon, FileIcon, FolderIcon } from "./Icons";
 import OrderDeskWorkbench from "./OrderDeskWorkbench";
 import type { DeskLiveStats } from "./OrderDeskWorkbench";
 
@@ -211,6 +214,7 @@ export default function ReceivingWorkbench({
   const [showDownloads, setShowDownloads] = useState(false);
   const [deskReceivedTotal, setDeskReceivedTotal] = useState<number | null>(null);
   const [today, setToday] = useState("");
+  const [topbarSlot, setTopbarSlot] = useState<HTMLElement | null>(null);
   const [deskLive, setDeskLive] = useState<DeskLiveStats | null>(null);
   const [pdfProgress, setPdfProgress] = useState<{
     phase: "idle" | "upload" | "ocr" | "done";
@@ -224,6 +228,7 @@ export default function ReceivingWorkbench({
 
   useEffect(() => {
     setToday(todayLabel(new Date()));
+    setTopbarSlot(document.getElementById(TOPBAR_SLOT_ID));
   }, []);
 
   useEffect(() => {
@@ -258,6 +263,9 @@ export default function ReceivingWorkbench({
 
   async function beginFreshWorkSession() {
     if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
+    // 이전 작업의 완료 배너·총 입고수량이 새 작업에 남지 않게 한다.
+    setShowDownloads(false);
+    setDeskReceivedTotal(null);
     // First upload of a clean desk — skip expensive disk wipe.
     const hasPriorWork = documents.length > 0 || Boolean(activeOrder) || Boolean(pipeline);
     if (!hasPriorWork) {
@@ -368,6 +376,7 @@ export default function ReceivingWorkbench({
   ) {
     setBusy("order-pipeline");
     setError("");
+    setDeskReceivedTotal(null);
     setNotice(`발주 '${order.filename}' · 장끼 연결·입고 계산 중…`);
     try {
       // Explicit list from a fresh upload. Re-run stays on this pipeline's 장끼.
@@ -535,7 +544,8 @@ export default function ReceivingWorkbench({
         export: id ? { export_id: id } : nextPipe.export,
       });
       setShowDownloads(true);
-      setNotice("결과 파일에 작업대 수정분이 반영되었습니다. 아래에서 다운로드하세요.");
+      // 안내는 완료 배너가 대신한다.
+      setNotice("");
       return id || null;
     } catch (exportError) {
       setError(exportError instanceof Error ? exportError.message : "결과 파일 생성 실패");
@@ -591,6 +601,7 @@ export default function ReceivingWorkbench({
         skippedDuplicate: 0,
       });
       setShowDownloads(false);
+      setDeskReceivedTotal(null);
       setNotice("초기화 완료");
     } catch (resetError) {
       setError(resetError instanceof Error ? resetError.message : "초기화 실패");
@@ -687,22 +698,23 @@ export default function ReceivingWorkbench({
           </div>
         </div>
       ) : null}
-      <header className="wb-header is-compact-tools">
-        <div className="wb-header-row">
-          <button
-            type="button"
-            className="wb-danger-btn"
-            onClick={() => void resetWorkNow()}
-            disabled={busy !== null || ocrBusy}
-            title="장끼·발주·파이프라인 작업 데이터를 바로 초기화합니다 (학습 데이터는 유지)"
-          >
-            초기화
-          </button>
-        </div>
-      </header>
+      {topbarSlot
+        ? createPortal(
+            <button
+              type="button"
+              className="wb-danger-btn"
+              onClick={() => void resetWorkNow()}
+              disabled={busy !== null || ocrBusy}
+              title="장끼·발주·파이프라인 작업 데이터를 바로 초기화합니다 (학습 데이터는 유지)"
+            >
+              초기화
+            </button>,
+            topbarSlot,
+          )
+        : null}
 
       <div
-        className={`wb-dropzone is-mixed is-compact is-centered ${dragOver === "mixed" ? "is-dragover" : ""} ${busy ? "is-busy" : ""}`}
+        className={`wb-upload ${dragOver === "mixed" ? "is-dragover" : ""} ${busy ? "is-busy" : ""}`}
         onDragEnter={(event) => {
           event.preventDefault();
           setDragOver("mixed");
@@ -713,37 +725,73 @@ export default function ReceivingWorkbench({
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => handleDrop("mixed", event)}
       >
-        <div className="wb-drop-main">
-          <div className="wb-drop-icon is-blue" aria-hidden="true">
-            ☁
+        <div className="wb-upload-row">
+          <div className="wb-upload-zone">
+            <div className="wb-upload-title">
+              <CloudUploadIcon />
+              <strong>장끼 ZIP/PDF · 발주 엑셀 여기에 끌어다 놓기</strong>
+            </div>
+            <span>드래그 앤 드롭 또는 파일 선택</span>
           </div>
-          <strong>장끼 ZIP/PDF · 발주 엑셀 끌어다 놓기</strong>
-        </div>
-        <div className="wb-drop-actions">
-          <button
-            type="button"
-            className="wb-btn wb-btn-secondary"
-            disabled={busy !== null || ocrBusy}
-            onClick={() => pdfInput.current?.click()}
-          >
-            장끼 선택
-          </button>
-          <button
-            type="button"
-            className="wb-btn wb-btn-secondary"
-            disabled={busy !== null || ocrBusy}
-            onClick={() => orderInput.current?.click()}
-          >
-            발주 엑셀 선택
-          </button>
-          <button
-            type="button"
-            className="wb-btn wb-btn-primary"
-            disabled={!pipeline?.pipeline_id || busy !== null}
-            onClick={() => void rebuildExportAndShowDownloads()}
-          >
-            결과 파일 다운로드
-          </button>
+          <div className="wb-upload-side">
+            <div className="wb-upload-actions">
+              <button
+                type="button"
+                className="wb-btn wb-btn-secondary"
+                disabled={busy !== null || ocrBusy}
+                onClick={() => pdfInput.current?.click()}
+              >
+                <FolderIcon />
+                장끼 선택
+              </button>
+              <button
+                type="button"
+                className="wb-btn wb-btn-secondary"
+                disabled={busy !== null || ocrBusy}
+                onClick={() => orderInput.current?.click()}
+              >
+                <FileIcon />
+                발주 엑셀 선택
+              </button>
+              <button
+                type="button"
+                className="wb-btn wb-btn-primary"
+                disabled={!pipeline?.pipeline_id || busy !== null}
+                onClick={() => void rebuildExportAndShowDownloads()}
+              >
+                <DownloadIcon />
+                결과 파일 다운로드
+              </button>
+            </div>
+            {pdfProgress.phase === "done" || activeOrder ? (
+              <div className="wb-upload-meta">
+                {pdfProgress.phase === "done" ? (
+                  <span
+                    className={`wb-progress ${(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0 ? "is-fail" : "is-ok"}`}
+                    aria-live="polite"
+                  >
+                    {(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0
+                      ? `실패 · 업로드 실패 ${pdfProgress.uploadFailed} · OCR 실패 ${pdfProgress.ocrFailed ?? 0}`
+                      : `성공 · 업로드 ${pdfProgress.uploaded} · OCR ${pdfProgress.ocrSuccess ?? "—"}`}
+                  </span>
+                ) : null}
+                {activeOrder ? (
+                  <span className="wb-progress">
+                    발주 {activeOrder.filename} · 기준 행 {activeOrder.row_count}
+                    <button
+                      type="button"
+                      className="wb-chip-btn"
+                      disabled={busy !== null || ocrBusy || documents.length === 0}
+                      onClick={() => void runPipelineForOrder(activeOrder)}
+                      title="현재 장끼 OCR과 발주를 다시 연결합니다"
+                    >
+                      다시 매칭
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
         <input
           accept="application/pdf,.pdf,application/zip,.zip,.xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -768,57 +816,26 @@ export default function ReceivingWorkbench({
           ref={orderInput}
           type="file"
         />
-        {pdfProgress.phase === "done" ? (
-          <div
-            className={`wb-progress ${(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0 ? "is-fail" : "is-ok"}`}
-            aria-live="polite"
-          >
-            {(pdfProgress.ocrFailed ?? 0) > 0 || pdfProgress.uploadFailed > 0
-              ? `실패 · 업로드 실패 ${pdfProgress.uploadFailed} · OCR 실패 ${pdfProgress.ocrFailed ?? 0}`
-              : `성공 · 업로드 ${pdfProgress.uploaded} · OCR ${pdfProgress.ocrSuccess ?? "—"}`}
-          </div>
-        ) : null}
-        {activeOrder ? (
-          <div className="wb-progress">
-            발주 {activeOrder.filename} · 기준 행 {activeOrder.row_count}
-            <button
-              type="button"
-              className="wb-link-btn"
-              style={{ marginLeft: "0.75rem" }}
-              disabled={busy !== null || ocrBusy || documents.length === 0}
-              onClick={() => void runPipelineForOrder(activeOrder)}
-              title="현재 장끼 OCR과 발주를 다시 연결합니다"
-            >
-              다시 매칭
-            </button>
-          </div>
-        ) : null}
         {showDownloads && exportId ? (
-          <ul className="wb-download-list is-inline">
-            <li>
-              <button
-                type="button"
-                className="wb-link-btn"
-                disabled={busy !== null}
-                onClick={() => void downloadFreshExport("receiving_csv")}
-              >
+          <div className="wb-result-banner">
+            <p>
+              <CheckCircleIcon />
+              <span>
+                결과 파일 준비 완료
+                {deskReceivedTotal != null ? ` · 총 입고수량: ${deskReceivedTotal}개` : ""}
+              </span>
+            </p>
+            <div className="wb-result-actions">
+              <button type="button" disabled={busy !== null} onClick={() => void downloadFreshExport("receiving_csv")}>
+                <DownloadIcon />
                 {`입고엑셀${exportDateStamp()}.csv`} (쉼표로 분리)
               </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="wb-link-btn"
-                disabled={busy !== null}
-                onClick={() => void downloadFreshExport("complete_xlsx")}
-              >
+              <button type="button" disabled={busy !== null} onClick={() => void downloadFreshExport("complete_xlsx")}>
+                <DownloadIcon />
                 {`완료엑셀${exportDateStamp()}.xlsx`}
               </button>
-              {deskReceivedTotal != null ? (
-                <span>{`[총 입고수량 : ${deskReceivedTotal}개]`}</span>
-              ) : null}
-            </li>
-          </ul>
+            </div>
+          </div>
         ) : null}
       </div>
 

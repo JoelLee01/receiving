@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import { APP_VERSION } from "../lib/api";
 import type { AgentConnectionState } from "../lib/agentConnection";
 import AgentConnectionBanner from "./AgentConnectionBanner";
+import ThemeToggle from "./ThemeToggle";
+
+export const TOPBAR_SLOT_ID = "saip-topbar-slot";
 
 export type AppSection =
   | "workbench"
@@ -131,20 +134,23 @@ export default function AppShell({
               <span className="saip-topbar-mark" aria-hidden="true">
                 入
               </span>
-              <div>
-                <strong>동대문 사입입고</strong>
-                <small>Local · {brandLabel}</small>
-              </div>
+              <strong>동대문 사입입고</strong>
             </div>
             <div className="saip-topbar-status">
               <p className={`saip-health ${healthClass}`}>
                 <span aria-hidden="true">●</span>
                 {healthLabel}
+                <em>v{APP_VERSION}</em>
+                <em>(Local · {brandLabel})</em>
               </p>
-              <span>v{APP_VERSION}</span>
             </div>
             <div className="saip-topbar-agent">
               <AgentConnectionBanner connection={connection} onPaired={onPaired} />
+            </div>
+            <div className="saip-topbar-actions">
+              <ThemeToggle />
+              {/* 작업대가 초기화 버튼을 이 자리에 넣는다. */}
+              <div id={TOPBAR_SLOT_ID} />
             </div>
           </header>
         ) : (
