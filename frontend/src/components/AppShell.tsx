@@ -91,9 +91,7 @@ export default function AppShell({
       {!hideNav ? (
         <aside className="saip-sidebar" aria-label="주 메뉴">
           <div className="saip-brand">
-            <span className="saip-brand-mark" aria-hidden="true">
-              入
-            </span>
+            <img className="saip-brand-mark" src="/ocr-receiving-mark.svg" alt="" />
             <div>
               <strong>사입 입고</strong>
               <small>Local · {brandLabel}</small>
@@ -131,9 +129,7 @@ export default function AppShell({
         {deskFocus ? (
           <header className="saip-topbar" aria-label="OCR 입고">
             <div className="saip-topbar-brand">
-              <span className="saip-topbar-mark" aria-hidden="true">
-                入
-              </span>
+              <img className="saip-topbar-mark" src="/ocr-receiving-mark.svg" alt="" />
               <strong>OCR 입고</strong>
             </div>
             <div className="saip-topbar-status">

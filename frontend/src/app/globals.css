@@ -116,12 +116,9 @@ code { font-size: 12px; color: var(--muted); }
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
+  display: block;
+  object-fit: cover;
+  background: transparent;
 }
 .saip-topbar-brand strong {
   font-size: 16px;
@@ -269,11 +266,9 @@ code { font-size: 12px; color: var(--muted); }
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: white;
-  font-weight: 700;
+  display: block;
+  object-fit: cover;
+  background: transparent;
 }
 .saip-brand strong { display: block; font-size: 15px; }
 .saip-brand small { color: #94a3b8; font-size: 11px; }
