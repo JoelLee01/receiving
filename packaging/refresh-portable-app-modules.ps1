@@ -31,7 +31,7 @@ Get-ChildItem -LiteralPath $RepoApp -Filter *.py -File | ForEach-Object {
   "install-autostart.ps1","install-autostart.bat",
   "uninstall-autostart.ps1","uninstall-autostart.bat",
   "show-pairing-code.ps1","show-pairing-code.bat",
-  "start.ps1","TOKEN_STORAGE.md","create-desktop-shortcut.ps1"
+  "start.ps1","start-on-logon.ps1","TOKEN_STORAGE.md","create-desktop-shortcut.ps1"
 ) | ForEach-Object {
   $p = Join-Path $PackagingDir $_
   if (Test-Path -LiteralPath $p) {

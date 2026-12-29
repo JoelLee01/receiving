@@ -151,7 +151,7 @@ if (Test-Path -LiteralPath (Join-Path $PatchRoot "packaging")) {
 }
 
 # Top-level Setup launchers next to desktop shortcuts
-foreach ($name in @("start-agent.bat", "show-pairing-code.bat", "show-pairing-code.ps1")) {
+foreach ($name in @("start-agent.bat", "show-pairing-code.bat", "show-pairing-code.ps1", "start-on-logon.ps1")) {
   $src = Join-Path $PatchRoot $name
   if (-not (Test-Path -LiteralPath $src)) {
     $src = Join-Path $PatchRoot "packaging\$name"
@@ -196,6 +196,17 @@ if ($ocr -notmatch 'def\s+ocr_infer_workers\s*\(') {
 }
 
 Set-Content -Path (Join-Path $AppDir "agent-patch-applied.txt") -Value ("patched " + (Get-Date).ToString("o")) -Encoding UTF8
+
+$Auto = Join-Path $DestPackaging "install-autostart.ps1"
+if (Test-Path -LiteralPath $Auto) {
+  try {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Auto -ApiOnly -BindMode local -Quiet
+    if ($LASTEXITCODE -ne 0) { throw "autostart exit=$LASTEXITCODE" }
+    Write-Host "[OK] autostart re-registered"
+  } catch {
+    Write-Host ("[WARN] autostart: " + $_.Exception.Message) -ForegroundColor Yellow
+  }
+}
 
 if (-not $NoRestart -and -not $KeepStopped) {
   Write-Host "[INFO] Starting Agent..."

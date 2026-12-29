@@ -59,7 +59,7 @@ if (Test-Path -LiteralPath (Join-Path $FrontendRoot "package.json")) {
 Write-Host "[INFO] Refresh packaging scripts"
 $StagePack = Join-Path $Stage "packaging"
 @(
-  "start.ps1","stop.ps1","install.ps1","install-autostart.ps1","install-autostart.bat",
+  "start.ps1","start-on-logon.ps1","stop.ps1","install.ps1","install-autostart.ps1","install-autostart.bat",
   "uninstall-autostart.ps1","uninstall-autostart.bat","show-pairing-code.ps1","show-pairing-code.bat",
   "create-desktop-shortcut.ps1","TOKEN_STORAGE.md","agent-common.ps1","open-lan-firewall.ps1"
 ) | ForEach-Object {

@@ -63,15 +63,31 @@ $LanUiUrl = if ($LanIp) { "http://${LanIp}:3000" } else { $null }
 
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $LogDir | Out-Null
 
-function Write-Info([string]$Message) { Write-Host "[INFO] $Message" }
+function Write-StartLog([string]$Message) {
+  try {
+    if ($LogDir) {
+      Add-Content -LiteralPath (Join-Path $LogDir "start.log") -Value ("[{0}] {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Message) -Encoding UTF8
+    }
+  } catch { }
+}
+function Write-Info([string]$Message) {
+  Write-Host "[INFO] $Message"
+  Write-StartLog ("INFO " + $Message)
+}
 function Write-Err([string]$Message) {
   Write-Host "[ERROR] $Message" -ForegroundColor Red
+  Write-StartLog ("ERROR " + $Message)
   try {
     if ($LogDir) {
       Add-Content -LiteralPath (Join-Path $LogDir "start.err.log") -Value ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $Message) -Encoding UTF8
     }
   } catch { }
 }
+trap {
+  Write-Err ("start.ps1 failed: " + $_.Exception.Message)
+  exit 1
+}
+Write-StartLog ("start begin root=" + $Root)
 
 # Prefer bundled runtimes (do not modify system Python/Node).
 # Prevent embeddable Python from picking up %APPDATA%\Python user site packages.

@@ -19,6 +19,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $Stage "app"), (Join-Path $
 Copy-Item (Join-Path $Root "backend\app\*.py") (Join-Path $Stage "app") -Force
 @(
   "start.ps1",
+  "start-on-logon.ps1",
   "start-agent.bat",
   "show-pairing-code.ps1",
   "show-pairing-code.bat",
@@ -38,7 +39,7 @@ Copy-Item (Join-Path $Root "backend\app\*.py") (Join-Path $Stage "app") -Force
   if (Test-Path $src) {
     Copy-Item $src (Join-Path $Stage "packaging\$_") -Force
     if ($_ -in @(
-      "start-agent.bat", "show-pairing-code.bat", "show-pairing-code.ps1",
+      "start-agent.bat", "start-on-logon.ps1", "show-pairing-code.bat", "show-pairing-code.ps1",
       "apply-agent-patch.ps1", "apply-agent-patch.bat", "apply-agent-patch.cmd", "패치적용.cmd",
       "install-from-setup.ps1", "repair-setup-extract.cmd", "fix-pairing-404.cmd"
     )) {

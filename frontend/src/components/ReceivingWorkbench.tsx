@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { exportDateStamp, exportDownloadUrl, responseMessage, todayLabel } from "../lib/api";
+import { shouldStartNewWorkSession, type WorkSessionCounts } from "../lib/workSessionUpload";
 import { TOPBAR_SLOT_ID } from "./AppShell";
 import { CheckCircleIcon, CloudUploadIcon, DownloadIcon, FileIcon, FolderIcon } from "./Icons";
 import OrderDeskWorkbench, {
@@ -266,13 +267,32 @@ export default function ReceivingWorkbench({
     return any ? total : null;
   }, [ocrStatus]);
 
+  async function readWorkSessionCounts(): Promise<WorkSessionCounts> {
+    if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
+    const response = await fetch(`${apiBase}/api/system/session`);
+    if (!response.ok) throw new Error(await responseMessage(response));
+    const payload = (await response.json()) as { temp_counts?: Partial<WorkSessionCounts> };
+    return {
+      orders: Number(payload.temp_counts?.orders || 0),
+      pdfs: Number(payload.temp_counts?.pdfs || 0),
+      pipelines: Number(payload.temp_counts?.pipelines || 0),
+    };
+  }
+
   async function beginFreshWorkSession() {
     if (!apiBase) throw new Error("API 서버가 연결되지 않았습니다.");
     // 이전 작업의 완료 배너·총 입고수량이 새 작업에 남지 않게 한다.
     setShowDownloads(false);
     setDeskReceivedTotal(null);
-    // First upload of a clean desk — skip expensive disk wipe.
-    const hasPriorWork = documents.length > 0 || Boolean(activeOrder) || Boolean(pipeline);
+    // Screen state can be empty while Agent storage still holds the previous job.
+    const counts = await readWorkSessionCounts();
+    const hasPriorWork =
+      counts.orders > 0 ||
+      counts.pdfs > 0 ||
+      counts.pipelines > 0 ||
+      documents.length > 0 ||
+      Boolean(activeOrder) ||
+      Boolean(pipeline);
     if (!hasPriorWork) {
       await onClearWorkSession?.();
       return;
@@ -284,7 +304,23 @@ export default function ReceivingWorkbench({
       body: JSON.stringify({ confirm: true }),
     });
     if (!response.ok) throw new Error(await responseMessage(response));
+    const reset = (await response.json()) as { ok?: boolean; failures?: unknown[] };
+    if (reset.ok === false) {
+      throw new Error("이전 작업 데이터를 지우지 못했습니다. 초기화 후 다시 올려 주세요.");
+    }
     await onClearWorkSession?.();
+  }
+
+  async function maybeStartNewWork(kind: {
+    uploadingOrder: boolean;
+    uploadingJanggi: boolean;
+  }): Promise<boolean> {
+    const counts = await readWorkSessionCounts();
+    if (shouldStartNewWorkSession({ ...kind, counts })) {
+      await beginFreshWorkSession();
+      return true;
+    }
+    return false;
   }
 
   async function processPdfFiles(
@@ -320,9 +356,13 @@ export default function ReceivingWorkbench({
       uploadFailed: 0,
       skippedDuplicate: 0,
     });
+    let startedNew = false;
     try {
       if (!options?.skipReset) {
-        await beginFreshWorkSession();
+        startedNew = await maybeStartNewWork({
+          uploadingOrder: false,
+          uploadingJanggi: true,
+        });
       }
       setBusy("pdf-upload");
       const result = (await onUploadPdfs(candidates)) || { files: [], errors: [], duplicates: [] };
@@ -347,6 +387,15 @@ export default function ReceivingWorkbench({
               ? `업로드 실패 ${result.errors.length}건`
               : "업로드할 새 파일이 없습니다.",
         );
+        if (activeOrder && !startedNew && !options?.skipReset) {
+          const listed = await fetch(`${apiBase}/api/pdfs`);
+          if (!listed.ok) throw new Error(await responseMessage(listed));
+          const currentDocs = (await listed.json()) as PdfDocument[];
+          await runPipelineForOrder(
+            activeOrder,
+            currentDocs.map((doc) => doc.id),
+          );
+        }
         return sessionIds;
       }
       setBusy("pdf-ocr");
@@ -359,8 +408,17 @@ export default function ReceivingWorkbench({
       }));
       const dupNote = skippedDuplicate ? ` · 중복생략 ${skippedDuplicate}` : "";
       setNotice(
-        `새 작업 · 장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
+        `장끼 업로드 ${result.files.length} · OCR 성공 ${ocr?.summary.success ?? "—"} · 실패 ${ocr?.summary.failed ?? "—"}${dupNote}`,
       );
+      if (activeOrder && !startedNew && !options?.skipReset) {
+        const listed = await fetch(`${apiBase}/api/pdfs`);
+        if (!listed.ok) throw new Error(await responseMessage(listed));
+        const currentDocs = (await listed.json()) as PdfDocument[];
+        await runPipelineForOrder(
+          activeOrder,
+          currentDocs.map((doc) => doc.id),
+        );
+      }
       return sessionIds;
     } catch (processError) {
       setError(processError instanceof Error ? processError.message : "장끼 처리 실패");
@@ -427,7 +485,7 @@ export default function ReceivingWorkbench({
     setNotice("");
     try {
       if (!options?.skipReset) {
-        await beginFreshWorkSession();
+        await maybeStartNewWork({ uploadingOrder: true, uploadingJanggi: false });
       }
       setBusy("order-pipeline");
       const formData = new FormData();
@@ -462,9 +520,13 @@ export default function ReceivingWorkbench({
       setNotice("업로드할 PDF/ZIP 또는 발주 엑셀이 없습니다.");
       return;
     }
+    let startedNew = false;
     try {
       setBusy("session-reset");
-      await beginFreshWorkSession();
+      startedNew = await maybeStartNewWork({
+        uploadingOrder: orders.length > 0,
+        uploadingJanggi: pdfs.length > 0,
+      });
     } catch (resetError) {
       setError(resetError instanceof Error ? resetError.message : "이전 작업 초기화 실패");
       setBusy(null);
@@ -478,6 +540,15 @@ export default function ReceivingWorkbench({
       await processOrderFile(orders[0], docIds, { skipReset: true });
       if (orders.length > 1) {
         setNotice((prev) => `${prev ? `${prev} · ` : ""}발주 엑셀은 첫 파일만 사용 (${orders[0].name})`);
+      }
+    } else if (pdfs.length && activeOrder && !startedNew && apiBase) {
+      const listed = await fetch(`${apiBase}/api/pdfs`);
+      if (listed.ok) {
+        const currentDocs = (await listed.json()) as PdfDocument[];
+        await runPipelineForOrder(
+          activeOrder,
+          currentDocs.map((doc) => doc.id),
+        );
       }
     }
   }
