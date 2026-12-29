@@ -1,7 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
   Windows 로그인 시 백엔드(API :18000)를 자동 기동합니다.
-  - 이 PC를 켜고 로그인만 하면 API가 떠 있습니다.
+  - 예약 작업은 설치 폴더의 고정 실행기(start-on-logon.ps1)를 가리킵니다.
+  - 그 실행기가 current.json의 현재 Agent를 시작합니다.
   - 절전/종료하면 멈춥니다. (다른 PC·인터넷 공개는 아님, local 모드는 127.0.0.1만)
 #>
 param(
@@ -16,29 +17,35 @@ param(
 $ErrorActionPreference = "Stop"
 
 $PackagingDir = $PSScriptRoot
-$StartPs1 = Join-Path $PackagingDir "start.ps1"
+$AppDir = Join-Path $env:LOCALAPPDATA "DongdaemunReceiving"
 $TaskName = "SaipReceiving-LocalApi"
+$LauncherSrc = Join-Path $PackagingDir "start-on-logon.ps1"
+if (-not (Test-Path -LiteralPath $LauncherSrc)) {
+  $LauncherSrc = Join-Path $AppDir "start-on-logon.ps1"
+}
+if (-not (Test-Path -LiteralPath $LauncherSrc)) {
+  throw "start-on-logon.ps1 not found"
+}
 
-if (-not (Test-Path $StartPs1)) {
-  throw "start.ps1 not found: $StartPs1"
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+$Launcher = Join-Path $AppDir "start-on-logon.ps1"
+$srcFull = [System.IO.Path]::GetFullPath($LauncherSrc)
+$dstFull = [System.IO.Path]::GetFullPath($Launcher)
+if ($srcFull -ne $dstFull) {
+  Copy-Item -LiteralPath $LauncherSrc -Destination $Launcher -Force
 }
 
 $argList = @(
   "-NoProfile"
   "-WindowStyle", "Hidden"
   "-ExecutionPolicy", "Bypass"
-  "-File", "`"$StartPs1`""
-  "-NoBrowser"
-  "-BindMode", $BindMode
+  "-File", "`"$Launcher`""
 )
-if ($ApiOnly) {
-  $argList += "-ApiOnly"
-}
 
 $action = New-ScheduledTaskAction `
   -Execute "powershell.exe" `
   -Argument ($argList -join " ") `
-  -WorkingDirectory $PackagingDir
+  -WorkingDirectory $AppDir
 
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 
@@ -48,7 +55,8 @@ $settings = New-ScheduledTaskSettingsSet `
   -StartWhenAvailable `
   -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -RestartCount 3 `
-  -RestartInterval (New-TimeSpan -Minutes 1)
+  -RestartInterval (New-TimeSpan -Minutes 1) `
+  -MultipleInstances IgnoreNew
 
 $principal = New-ScheduledTaskPrincipal `
   -UserId $env:USERNAME `
@@ -71,14 +79,14 @@ try {
   Write-Host ("[WARN] Register-ScheduledTask failed: " + $_.Exception.Message)
 }
 if (-not $registered) {
-  $tr = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`" -NoBrowser -BindMode $BindMode"
-  if ($ApiOnly) { $tr += " -ApiOnly" }
+  $tr = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Launcher`""
   & schtasks.exe /Create /TN $TaskName /SC ONLOGON /RL LIMITED /F /TR $tr | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "autostart registration failed" }
 }
 
 Write-Host "[OK] 자동 시작 등록: $TaskName"
-Write-Host "  로그인 시 API 기동 (BindMode=$BindMode)"
+Write-Host "  로그인 시 현재 Agent 기동 ($Launcher)"
+Write-Host "  로그: $AppDir\logs\autostart.log"
 if ($ApiOnly) {
   Write-Host "  API만 기동 (UI는 packaging\start.bat)"
 } else {
@@ -93,17 +101,9 @@ if ($Quiet) {
 
 Write-Host ""
 Write-Host "지금 한 번 기동합니다 (이미 떠 있으면 그대로 둡니다)…"
-$startArgs = @(
-  "-NoProfile",
-  "-ExecutionPolicy", "Bypass",
-  "-File", $StartPs1,
-  "-NoBrowser",
-  "-BindMode", $BindMode
-)
-if ($ApiOnly) { $startArgs += "-ApiOnly" }
-& powershell.exe @startArgs
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Launcher
 if ($LASTEXITCODE -ne 0) {
-  Write-Host "[WARN] 즉시 기동 실패 — 로그: packaging\runtime\logs\" -ForegroundColor Yellow
+  Write-Host "[WARN] 즉시 기동 실패 — 로그: $AppDir\logs\autostart.log" -ForegroundColor Yellow
   exit $LASTEXITCODE
 }
 Write-Host "[OK] 기동 확인됨"

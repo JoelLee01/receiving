@@ -55,7 +55,7 @@ Write-Info "Staging application files"
 $StagePackaging = Join-Path $Stage "packaging"
 New-Item -ItemType Directory -Force -Path (Join-Path $StagePackaging "runtime") | Out-Null
 @(
-  "start.bat","stop.bat","start.ps1","stop.ps1",
+  "start.bat","stop.bat","start.ps1","start-on-logon.ps1","stop.ps1",
   "show-pairing-code.bat","show-pairing-code.ps1",
   "install-autostart.bat","install-autostart.ps1",
   "uninstall-autostart.bat","uninstall-autostart.ps1",

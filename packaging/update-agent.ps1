@@ -88,6 +88,16 @@ try {
 
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $newRoot "packaging\start.ps1") -ApiOnly -NoBrowser -BindMode local
   if (-not (Wait-AgentHealthy 50)) { throw "health failed after update" }
+  $Auto = Join-Path $newRoot "packaging\install-autostart.ps1"
+  if (Test-Path -LiteralPath $Auto) {
+    try {
+      & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Auto -ApiOnly -BindMode local -Quiet
+      if ($LASTEXITCODE -ne 0) { throw "autostart exit=$LASTEXITCODE" }
+      Write-U "autostart re-registered"
+    } catch {
+      Write-U ("autostart warning: " + $_.Exception.Message)
+    }
+  }
   Write-U "update ok $latest"
   exit 0
 }
